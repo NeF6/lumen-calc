@@ -1545,6 +1545,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
     var scale by remember { mutableFloatStateOf(44f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var readout by remember { mutableStateOf("") }
+    var paletteForIndex by remember { mutableStateOf<Int?>(null) }
     val colors = listOf(
         cs.primary, cs.secondary, cs.tertiary, cs.error,
         Color(0xFF6A1B9A), Color(0xFF00838F), Color(0xFF8D6E63), Color(0xFF2E7D32),
@@ -1555,15 +1556,56 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(colors[item.colorIndex % colors.size])
-                        .clickable {
-                            series[index] = item.copy(colorIndex = (item.colorIndex + 1) % colors.size)
+                Box {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(colors[item.colorIndex % colors.size])
+                            .clickable { paletteForIndex = index }
+                    )
+                    DropdownMenu(
+                        expanded = paletteForIndex == index,
+                        onDismissRequest = { paletteForIndex = null },
+                        shape = RoundedCornerShape(tokens.large),
+                        containerColor = cs.surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 6.dp,
+                    ) {
+                        Text(
+                            tr(lang, "Choose curve color", "选择曲线颜色"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                        colors.chunked(4).forEachIndexed { r, rowColors ->
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowColors.forEachIndexed { c, color ->
+                                    val colorIdx = r * 4 + c
+                                    val selected = colorIdx == item.colorIndex % colors.size
+                                    Box(
+                                        Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                            .border(
+                                                width = if (selected) 2.5.dp else 1.dp,
+                                                color = if (selected) cs.onSurface else cs.outlineVariant,
+                                                shape = CircleShape,
+                                            )
+                                            .clickable {
+                                                series[index] = item.copy(colorIndex = colorIdx)
+                                                paletteForIndex = null
+                                            }
+                                    )
+                                }
+                            }
                         }
-                )
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 OutlinedTextField(
                     value = item.expr,
@@ -1675,7 +1717,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            if (readout.isNotBlank()) readout else tr(lang, "Pinch to zoom, drag to pan, tap to read values. Tap a color dot to change a curve's color.", "双指缩放、拖动平移、点图读数；点颜色圆点可切换曲线颜色。"),
+            if (readout.isNotBlank()) readout else tr(lang, "Pinch to zoom, drag to pan, tap to read values. Tap a color dot to choose a curve color.", "双指缩放、拖动平移、点图读数；点颜色圆点可选择曲线颜色。"),
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
             maxLines = 2,
@@ -2958,7 +3000,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.2" else "Lumen Calc · 2.3.069", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.3" else "Lumen Calc · 2.3.070", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2968,7 +3010,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.069 / AI 10.3.2
+            Lumen Calc 2.3.070 / AI 10.3.3
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
