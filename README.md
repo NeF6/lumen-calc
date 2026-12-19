@@ -129,7 +129,7 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 - 新增 `lumen_events` 数据并纳入备份；新增 `TimerAlarmReceiver` 后台提醒接收器。
 
 
-## AI 附加版（10.1.2）
+## AI 附加版（10.1.2.10）
 
 同一仓库里还有一个可选的 **AI 版**（独立包名 `com.lumen.calc.ai`，可与普通版同时安装）。10.1.1 因输入框被键盘遮挡、缺少附件功能已删除，由 10.1.2 替代：
 
@@ -143,8 +143,15 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 - API Key 只保存在应用私有 SharedPreferences（不参与 JSON 备份导出）
 
 ```bash
-./gradlew :app:assembleStandardRelease   # 普通版 2.3.067
-./gradlew :app:assembleAiRelease         # AI 版 10.1.2
+./gradlew :app:assembleStandardRelease   # 普通版 2.3.067.10
+./gradlew :app:assembleAiRelease         # AI 版 10.1.2.10
 ```
 
 AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商；你想要接入 DSH Go、Ollama、LM Studio 等任何暴露 OpenAI 兼容接口的服务，只要在设置里改 Base URL / 模型 / Key 即可。
+
+
+## v2.3.067.10 / AI 10.1.2.10
+
+- 时钟页「背景声」替换为「白噪音」文件夹里的三首原始音频：**海浪 / 篝火 / 雷雨**（完整时长、循环播放），选项即文件名，另有「关」。
+- 三首音频来自用户提供的 DSH-Go/白噪音 文件夹（MP3 原样打包，仅剥离封面图片流），并按响度做了播放音量平衡。
+- 普通版 2.3.067.10（versionCode 12）；AI 版 10.1.2.10（versionCode 10110）。

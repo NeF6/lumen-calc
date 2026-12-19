@@ -239,6 +239,15 @@ private fun daysUntil(target: Calendar): Long {
 /*  Ambient sound while focusing (offline generated loop)              */
 /* ------------------------------------------------------------------ */
 
+internal data class AmbienceSound(val name: String, val res: Int, val volume: Float)
+
+/** The three user-supplied white-noise tracks; labels are their file names. */
+internal val AMBIENCE_SOUNDS = listOf(
+    AmbienceSound("海浪", R.raw.hailang, 0.50f),
+    AmbienceSound("篝火", R.raw.gouhuo, 0.95f),
+    AmbienceSound("雷雨", R.raw.leiyu, 0.52f),
+)
+
 internal object FocusSounds {
     private var player: MediaPlayer? = null
     private var mode = 0
@@ -247,15 +256,12 @@ internal object FocusSounds {
         if (newMode == mode) return
         stop()
         mode = newMode
-        if (newMode == 0) return
+        val sound = AMBIENCE_SOUNDS.getOrNull(newMode - 1) ?: return
         runCatching {
-            val file = File(context.cacheDir, if (newMode == 1) "focus_noise.wav" else "focus_metronome.wav")
-            if (!file.exists() || file.length() < 1024L) writeLoop(file, newMode)
-            val mp = MediaPlayer()
-            mp.setDataSource(file.absolutePath)
+            val mp = MediaPlayer.create(context.applicationContext, sound.res) ?: return
             mp.isLooping = true
-            mp.setVolume(0.32f, 0.32f)
-            mp.prepare()
+            // The raw tracks have different loudness (-28 / -35 / -29 LUFS); these gains even them out.
+            mp.setVolume(sound.volume, sound.volume)
             mp.start()
             player = mp
         }
@@ -265,49 +271,6 @@ internal object FocusSounds {
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
-    }
-
-    private fun writeLoop(file: File, mode: Int) {
-        val sr = 22050
-        val seconds = if (mode == 1) 4 else 2
-        val n = sr * seconds
-        val rnd = Random(42)
-        var smooth = 0.0
-        val pcm = ShortArray(n)
-        for (i in 0 until n) {
-            val t = i.toDouble() / sr
-            var v = 0.0
-            if (mode == 1) {
-                val white = rnd.nextDouble() * 2.0 - 1.0
-                smooth = smooth * 0.992 + white * 0.008
-                v = smooth * 5.0
-            } else {
-                val phase = t % 0.5
-                if (phase < 0.035) {
-                    val gain = if (t < 1.0) 1.0 else 0.7
-                    v = sin(2.0 * PI * 1050.0 * phase) * exp(-phase * 95.0) * 0.75 * gain
-                }
-            }
-            val s = (v.coerceIn(-1.0, 1.0) * 0.55 * 32767).toInt()
-            pcm[i] = s.toShort()
-        }
-        val dataSize = n * 2
-        val buf = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put("RIFF".toByteArray())
-        buf.putInt(36 + dataSize)
-        buf.put("WAVE".toByteArray())
-        buf.put("fmt ".toByteArray())
-        buf.putInt(16)
-        buf.putShort(1)
-        buf.putShort(1)
-        buf.putInt(sr)
-        buf.putInt(sr * 2)
-        buf.putShort(2)
-        buf.putShort(16)
-        buf.put("data".toByteArray())
-        buf.putInt(dataSize)
-        for (s in pcm) buf.putShort(s)
-        file.outputStream().use { it.write(buf.array()) }
     }
 }
 
@@ -851,8 +814,9 @@ private fun PomodoroPanel(lang: Lang, state: TimeHubState) {
     ) {
         Text(tr(lang, "Ambience", "背景声"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
         SmallChip(tr(lang, "Off", "关"), active = state.ambienceMode == 0) { state.setAmbience(0) }
-        SmallChip(tr(lang, "White noise", "白噪音"), active = state.ambienceMode == 1) { state.setAmbience(1) }
-        SmallChip(tr(lang, "Metronome", "节拍器"), active = state.ambienceMode == 2) { state.setAmbience(2) }
+        AMBIENCE_SOUNDS.forEachIndexed { i, sound ->
+            SmallChip(sound.name, active = state.ambienceMode == i + 1) { state.setAmbience(i + 1) }
+        }
     }
     Spacer(Modifier.height(14.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
