@@ -621,7 +621,7 @@ private fun MainScreen(
                 "notes" -> MainTab.NOTES
                 "words" -> MainTab.WORDS
                 "presets" -> MainTab.PRESETS
-                "focus" -> MainTab.FOCUS
+                "focus", "clock", "time" -> MainTab.FOCUS
                 "todos" -> MainTab.TODOS
                 "settings" -> MainTab.SETTINGS
                 else -> MainTab.CALC
@@ -629,6 +629,17 @@ private fun MainScreen(
         )
     }
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val timeHub = remember { TimeHubState(context) }
+    LaunchedEffect(lang) {
+        while (true) {
+            timeHub.tick(lang)
+            delay(100)
+        }
+    }
+    LaunchedEffect(timeHub.beepTick) {
+        if (timeHub.beepTick > 0) playBeep()
+    }
 
     var dockVisible by remember { mutableStateOf(true) }
     var activityTick by remember { mutableIntStateOf(0) }
@@ -661,7 +672,7 @@ private fun MainScreen(
                 MainTab.PRESETS -> PresetsScreen(lang, piDigits, onPiDigitsChange)
                 MainTab.NOTES -> NotesScreen(lang)
                 MainTab.WORDS -> WordsScreen(lang)
-                MainTab.FOCUS -> FocusTimerScreen(lang)
+                MainTab.FOCUS -> TimeScreen(lang, timeHub)
                 MainTab.TODOS -> TodosScreen(lang)
                 MainTab.SETTINGS -> SettingsScreen(
                     lang = lang,
@@ -795,7 +806,7 @@ private fun FloatingDock(tab: MainTab, lang: Lang, modifier: Modifier = Modifier
             DockItem(tab == MainTab.PRESETS, R.drawable.ic_presets, tr(lang, "Presets", "预设"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.PRESETS) }
             DockItem(tab == MainTab.NOTES, R.drawable.ic_note, tr(lang, "Notes", "笔记"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.NOTES) }
             DockItem(tab == MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.WORDS) }
-            DockItem(tab == MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Focus", "专注"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.FOCUS) }
+            DockItem(tab == MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Clock", "时钟"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.FOCUS) }
             DockItem(tab == MainTab.TODOS, R.drawable.ic_tasks, tr(lang, "To-do", "待办"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.TODOS) }
             DockItem(tab == MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.SETTINGS) }
         }
@@ -2589,7 +2600,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text("Lumen Calc · 2.2", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("Lumen Calc · 2.3", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2599,7 +2610,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.2
+            Lumen Calc 2.3
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
