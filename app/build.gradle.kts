@@ -10,8 +10,8 @@ android {
     applicationId = "com.lumen.calc"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "2.3"
+    versionCode = 11
+    versionName = "2.3.067"
   }
 
   buildTypes {
@@ -19,8 +19,8 @@ android {
       // For open-source convenience: sign releases with the builder's debug key.
       // Replace with your own release keystore before publishing to a store.
       signingConfig = signingConfigs.getByName("debug")
-      isMinifyEnabled = true
-      isShrinkResources = true
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

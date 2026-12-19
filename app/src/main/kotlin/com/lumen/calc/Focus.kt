@@ -1,8 +1,16 @@
 package com.lumen.calc
 
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.ToneGenerator
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Canvas
@@ -35,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,15 +68,29 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.roundToLong
+import kotlin.math.sin
+import kotlin.random.Random
+
+const val TIMER_CHANNEL = "lumen_timer"
 
 /* ------------------------------------------------------------------ */
-/*  Focus timer (Pomodoro)                                             */
+/*  Storage                                                            */
 /* ------------------------------------------------------------------ */
 
 private class FocusStore(context: Context) {
@@ -90,32 +113,259 @@ private class FocusStore(context: Context) {
         get() = sp.getInt("countdownSeconds", 300).coerceIn(10, 7200)
         set(v) = sp.edit().putInt("countdownSeconds", v.coerceIn(10, 7200)).apply()
 
-    fun todayCount(): Int {
-        val today = dayFmt.format(Date())
-        return if (sp.getString("todayDate", "") == today) sp.getInt("todayCount", 0) else 0
-    }
+    private fun today(): String = dayFmt.format(Date())
+
+    fun todayCount(): Int = if (sp.getString("todayDate", "") == today()) sp.getInt("todayCount", 0) else 0
 
     fun incrementToday(): Int {
         val n = todayCount() + 1
-        sp.edit().putString("todayDate", dayFmt.format(Date())).putInt("todayCount", n).apply()
+        sp.edit().putString("todayDate", today()).putInt("todayCount", n).apply()
+        return n
+    }
+
+    fun todayFocusMinutes(): Int =
+        if (sp.getString("focusDate", "") == today()) sp.getInt("todayFocusMinutes", 0) else 0
+
+    fun addFocusMinutes(minutes: Int): Int {
+        val n = todayFocusMinutes() + minutes
+        sp.edit().putString("focusDate", today()).putInt("todayFocusMinutes", n).apply()
         return n
     }
 }
 
-/** Hoisted state for the Clock tab: it keeps running while you visit other tabs. */
+internal data class TodoItem(
+    val id: Long,
+    val text: String,
+    val done: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long = 0L,
+    val focusMinutes: Int = 0,
+)
+
+internal class TodoStore(context: Context) {
+    private val sp = context.getSharedPreferences("lumen_todos", Context.MODE_PRIVATE)
+
+    fun load(): List<TodoItem> = runCatching {
+        val arr = JSONArray(sp.getString("items", "[]") ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val text = o.optString("text")
+            if (text.isBlank()) null
+            else TodoItem(
+                id = o.optLong("id", i + 1L),
+                text = text,
+                done = o.optBoolean("done", false),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                completedAt = o.optLong("completedAt", 0L),
+                focusMinutes = o.optInt("focusMinutes", 0),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun save(items: List<TodoItem>) {
+        runCatching {
+            val arr = JSONArray()
+            items.forEach { item ->
+                arr.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("text", item.text)
+                        .put("done", item.done)
+                        .put("createdAt", item.createdAt)
+                        .put("completedAt", item.completedAt)
+                        .put("focusMinutes", item.focusMinutes)
+                )
+            }
+            sp.edit().putString("items", arr.toString()).apply()
+        }
+    }
+}
+
+internal data class CountdownEvent(val id: Long, val title: String, val date: String)
+
+internal class EventStore(context: Context) {
+    private val sp = context.getSharedPreferences("lumen_events", Context.MODE_PRIVATE)
+
+    fun load(): List<CountdownEvent> = runCatching {
+        val arr = JSONArray(sp.getString("events", "[]") ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val title = o.optString("title")
+            val date = o.optString("date")
+            if (title.isBlank() || date.isBlank()) null else CountdownEvent(o.optLong("id", i + 1L), title, date)
+        }
+    }.getOrDefault(emptyList())
+
+    fun save(events: List<CountdownEvent>) {
+        runCatching {
+            val arr = JSONArray()
+            events.forEach { e ->
+                arr.put(JSONObject().put("id", e.id).put("title", e.title).put("date", e.date))
+            }
+            sp.edit().putString("events", arr.toString()).apply()
+        }
+    }
+}
+
+private fun isToday(millis: Long): Boolean {
+    val a = Calendar.getInstance().apply { timeInMillis = millis }
+    val b = Calendar.getInstance()
+    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun parseEventDate(text: String): Calendar? = runCatching {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+    val d = fmt.parse(text.trim()) ?: return null
+    Calendar.getInstance().apply {
+        time = d
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+}.getOrNull()
+
+private fun daysUntil(target: Calendar): Long {
+    val today = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return ((target.timeInMillis - today.timeInMillis) / 86_400_000.0).roundToLong()
+}
+
+/* ------------------------------------------------------------------ */
+/*  Ambient sound while focusing (offline generated loop)              */
+/* ------------------------------------------------------------------ */
+
+internal object FocusSounds {
+    private var player: MediaPlayer? = null
+    private var mode = 0
+
+    fun set(context: Context, newMode: Int) {
+        if (newMode == mode) return
+        stop()
+        mode = newMode
+        if (newMode == 0) return
+        runCatching {
+            val file = File(context.cacheDir, if (newMode == 1) "focus_noise.wav" else "focus_metronome.wav")
+            if (!file.exists() || file.length() < 1024L) writeLoop(file, newMode)
+            val mp = MediaPlayer()
+            mp.setDataSource(file.absolutePath)
+            mp.isLooping = true
+            mp.setVolume(0.32f, 0.32f)
+            mp.prepare()
+            mp.start()
+            player = mp
+        }
+    }
+
+    fun stop() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+    }
+
+    private fun writeLoop(file: File, mode: Int) {
+        val sr = 22050
+        val seconds = if (mode == 1) 4 else 2
+        val n = sr * seconds
+        val rnd = Random(42)
+        var smooth = 0.0
+        val pcm = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toDouble() / sr
+            var v = 0.0
+            if (mode == 1) {
+                val white = rnd.nextDouble() * 2.0 - 1.0
+                smooth = smooth * 0.992 + white * 0.008
+                v = smooth * 5.0
+            } else {
+                val phase = t % 0.5
+                if (phase < 0.035) {
+                    val gain = if (t < 1.0) 1.0 else 0.7
+                    v = sin(2.0 * PI * 1050.0 * phase) * exp(-phase * 95.0) * 0.75 * gain
+                }
+            }
+            val s = (v.coerceIn(-1.0, 1.0) * 0.55 * 32767).toInt()
+            pcm[i] = s.toShort()
+        }
+        val dataSize = n * 2
+        val buf = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray())
+        buf.putInt(36 + dataSize)
+        buf.put("WAVE".toByteArray())
+        buf.put("fmt ".toByteArray())
+        buf.putInt(16)
+        buf.putShort(1)
+        buf.putShort(1)
+        buf.putInt(sr)
+        buf.putInt(sr * 2)
+        buf.putShort(2)
+        buf.putShort(16)
+        buf.put("data".toByteArray())
+        buf.putInt(dataSize)
+        for (s in pcm) buf.putShort(s)
+        file.outputStream().use { it.write(buf.array()) }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Timer notifications                                                */
+/* ------------------------------------------------------------------ */
+
+class TimerAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val title = intent.getStringExtra("title") ?: "Lumen Calc"
+        val text = intent.getStringExtra("text") ?: "Timer finished"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel(TIMER_CHANNEL, "Timers", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val open = PendingIntent.getActivity(
+            context, 3010,
+            Intent(context, MainActivity::class.java).putExtra("tab", "clock"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, TIMER_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(3011, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Shared clock hub state                                             */
+/* ------------------------------------------------------------------ */
+
 internal class TimeHubState(context: Context) {
-    private val store = FocusStore(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val store = FocusStore(appContext)
+    private val todoStore = TodoStore(appContext)
 
     // ---- Pomodoro ----
     var focusMinutes by mutableIntStateOf(store.focusMinutes); private set
     var shortMinutes by mutableIntStateOf(store.shortMinutes); private set
     var longMinutes by mutableIntStateOf(store.longMinutes); private set
     var pomoMode by mutableIntStateOf(0); private set
+    var pomoRemainingMs by mutableLongStateOf(store.focusMinutes * 60_000L); private set
     var pomoRemainingSec by mutableIntStateOf(store.focusMinutes * 60); private set
     var pomoRunning by mutableStateOf(false); private set
     private var pomoEndAt = 0L
     var pomoMessage by mutableStateOf<String?>(null); private set
     var todayCount by mutableIntStateOf(store.todayCount()); private set
+    var todayFocusMinutes by mutableIntStateOf(store.todayFocusMinutes()); private set
+    var focusTaskTitle by mutableStateOf<String?>(null); private set
 
     // ---- Stopwatch ----
     var swRunning by mutableStateOf(false); private set
@@ -127,11 +377,13 @@ internal class TimeHubState(context: Context) {
     // ---- Countdown ----
     var cdDurationSec by mutableIntStateOf(store.countdownSeconds); private set
     var cdRemainingMs by mutableLongStateOf(store.countdownSeconds * 1000L); private set
+    var cdRemainingSec by mutableIntStateOf(store.countdownSeconds); private set
     var cdRunning by mutableStateOf(false); private set
     private var cdEndAt = 0L
     var cdMessage by mutableStateOf<String?>(null); private set
 
     var beepTick by mutableIntStateOf(0); private set
+    var ambienceMode by mutableIntStateOf(0); private set
 
     fun pomoSeconds(m: Int): Int = when (m) {
         0 -> focusMinutes * 60
@@ -139,10 +391,21 @@ internal class TimeHubState(context: Context) {
         else -> longMinutes * 60
     }
 
+    fun linkTask(title: String?) {
+        focusTaskTitle = title
+    }
+
+    fun setAmbience(mode: Int) {
+        ambienceMode = mode
+        FocusSounds.set(appContext, mode)
+    }
+
     fun selectPomoMode(m: Int) {
         if (pomoRunning) return
         pomoMode = m
-        pomoRemainingSec = pomoSeconds(m)
+        val sec = pomoSeconds(m)
+        pomoRemainingSec = sec
+        pomoRemainingMs = sec * 1000L
         pomoMessage = null
     }
 
@@ -152,26 +415,45 @@ internal class TimeHubState(context: Context) {
             1 -> { shortMinutes = minutes; store.shortMinutes = minutes }
             else -> { longMinutes = minutes; store.longMinutes = minutes }
         }
-        if (!pomoRunning && pomoMode == kind) pomoRemainingSec = minutes * 60
+        if (!pomoRunning && pomoMode == kind) {
+            pomoRemainingSec = minutes * 60
+            pomoRemainingMs = minutes * 60_000L
+        }
     }
 
-    fun togglePomodoro() {
+    fun togglePomodoro(lang: Lang) {
         if (pomoRunning) {
+            val left = (pomoEndAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            pomoRemainingMs = left
+            pomoRemainingSec = ((left + 999) / 1000).toInt()
             pomoRunning = false
             pomoEndAt = 0L
+            cancelAlarm(3001)
         } else {
-            if (pomoRemainingSec <= 0) pomoRemainingSec = pomoSeconds(pomoMode)
-            pomoEndAt = System.currentTimeMillis() + pomoRemainingSec * 1000L
+            if (pomoRemainingMs <= 0L) {
+                pomoRemainingSec = pomoSeconds(pomoMode)
+                pomoRemainingMs = pomoRemainingSec * 1000L
+            }
+            pomoEndAt = System.currentTimeMillis() + pomoRemainingMs
             pomoRunning = true
             pomoMessage = null
+            scheduleAlarm(
+                3001,
+                pomoEndAt,
+                tr(lang, "Focus timer finished", "专注计时结束"),
+                tr(lang, "Time for a break.", "该休息一下了。"),
+            )
         }
     }
 
     fun resetPomodoro() {
         pomoRunning = false
         pomoEndAt = 0L
-        pomoRemainingSec = pomoSeconds(pomoMode)
+        val sec = pomoSeconds(pomoMode)
+        pomoRemainingSec = sec
+        pomoRemainingMs = sec * 1000L
         pomoMessage = null
+        cancelAlarm(3001)
     }
 
     fun toggleStopwatch() {
@@ -201,30 +483,85 @@ internal class TimeHubState(context: Context) {
         if (cdRunning) return
         cdDurationSec = sec
         store.countdownSeconds = sec
+        cdRemainingSec = sec
         cdRemainingMs = sec * 1000L
         cdMessage = null
     }
 
-    fun toggleCountdown() {
+    fun toggleCountdown(lang: Lang) {
         if (cdRunning) {
+            val left = (cdEndAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            cdRemainingMs = left
+            cdRemainingSec = ((left + 999) / 1000).toInt()
             cdRunning = false
             cdEndAt = 0L
+            cancelAlarm(3002)
         } else {
-            if (cdRemainingMs <= 0L) cdRemainingMs = cdDurationSec * 1000L
+            if (cdRemainingMs <= 0L) {
+                cdRemainingSec = cdDurationSec
+                cdRemainingMs = cdDurationSec * 1000L
+            }
             cdEndAt = System.currentTimeMillis() + cdRemainingMs
             cdRunning = true
             cdMessage = null
+            scheduleAlarm(
+                3002,
+                cdEndAt,
+                tr(lang, "Countdown finished", "倒计时结束"),
+                tr(lang, "Time's up!", "时间到！"),
+            )
         }
     }
 
     fun resetCountdown() {
         cdRunning = false
         cdEndAt = 0L
+        cdRemainingSec = cdDurationSec
         cdRemainingMs = cdDurationSec * 1000L
         cdMessage = null
+        cancelAlarm(3002)
     }
 
-    /** Advance wall-clock based timers. Called from a long-lived effect in MainScreen. */
+    private fun scheduleAlarm(requestCode: Int, at: Long, title: String, text: String) {
+        runCatching {
+            val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appContext, TimerAlarmReceiver::class.java)
+                .setAction("com.lumen.calc.TIMER_DONE")
+                .putExtra("title", title)
+                .putExtra("text", text)
+            val pi = PendingIntent.getBroadcast(
+                appContext, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        }
+    }
+
+    private fun cancelAlarm(requestCode: Int) {
+        runCatching {
+            val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appContext, TimerAlarmReceiver::class.java)
+                .setAction("com.lumen.calc.TIMER_DONE")
+            val pi = PendingIntent.getBroadcast(
+                appContext, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            am.cancel(pi)
+        }
+    }
+
+    private fun creditFocusToTask(title: String, minutes: Int) {
+        runCatching {
+            val todos = todoStore.load().toMutableList()
+            val idx = todos.indexOfFirst { !it.done && it.text == title }
+            if (idx >= 0) {
+                todos[idx] = todos[idx].copy(focusMinutes = todos[idx].focusMinutes + minutes)
+                todoStore.save(todos)
+            }
+        }
+    }
+
+    /** Advance all timers from wall clock. Called every frame from MainScreen. */
     fun tick(lang: Lang) {
         val now = System.currentTimeMillis()
         if (pomoRunning) {
@@ -232,19 +569,26 @@ internal class TimeHubState(context: Context) {
             if (left <= 0) {
                 pomoRunning = false
                 pomoEndAt = 0L
+                pomoRemainingMs = 0L
                 pomoRemainingSec = 0
                 beepTick++
+                cancelAlarm(3001)
                 if (pomoMode == 0) {
                     todayCount = store.incrementToday()
+                    todayFocusMinutes = store.addFocusMinutes(focusMinutes)
+                    focusTaskTitle?.let { creditFocusToTask(it, focusMinutes) }
                     pomoMessage = tr(lang, "Focus done — take a short break.", "专注完成，休息一下吧。")
                     pomoMode = 1
                     pomoRemainingSec = pomoSeconds(1)
+                    pomoRemainingMs = pomoRemainingSec * 1000L
                 } else {
                     pomoMessage = tr(lang, "Break over — ready for the next focus?", "休息结束，开始下一轮专注？")
                     pomoMode = 0
                     pomoRemainingSec = pomoSeconds(0)
+                    pomoRemainingMs = pomoRemainingSec * 1000L
                 }
             } else {
+                pomoRemainingMs = left
                 val secs = ((left + 999) / 1000).toInt()
                 if (secs != pomoRemainingSec) pomoRemainingSec = secs
             }
@@ -258,10 +602,14 @@ internal class TimeHubState(context: Context) {
                 cdRunning = false
                 cdEndAt = 0L
                 cdRemainingMs = 0L
+                cdRemainingSec = 0
                 beepTick++
+                cancelAlarm(3002)
                 cdMessage = tr(lang, "Time's up!", "时间到！")
-            } else if (left != cdRemainingMs) {
+            } else {
                 cdRemainingMs = left
+                val secs = ((left + 999) / 1000).toInt()
+                if (secs != cdRemainingSec) cdRemainingSec = secs
             }
         }
     }
@@ -277,12 +625,11 @@ internal fun playBeep() {
 
 private fun formatClockSecs(total: Int): String = "%02d:%02d".format(total / 60, total % 60)
 
-private fun formatCountdown(ms: Long): String {
-    val totalSec = ((ms + 999) / 1000).toInt()
-    val h = totalSec / 3600
-    val m = (totalSec % 3600) / 60
-    val sec = totalSec % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+private fun formatCountdown(sec: Int): String {
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
 private fun formatStopwatch(ms: Long): String {
@@ -299,8 +646,12 @@ private fun formatStopwatch(ms: Long): String {
 private fun durationLabel(sec: Int, lang: Lang): String =
     if (sec < 60) "$sec ${tr(lang, "sec", "秒")}" else "${sec / 60} ${tr(lang, "min", "分")}"
 
+/* ------------------------------------------------------------------ */
+/*  UI                                                                 */
+/* ------------------------------------------------------------------ */
+
 @Composable
-private fun TimeRing(fraction: Float, content: @Composable () -> Unit) {
+private fun TimeRing(progress: () -> Float, content: @Composable () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Box(Modifier.size(260.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -316,7 +667,7 @@ private fun TimeRing(fraction: Float, content: @Composable () -> Unit) {
                 size = arcSize,
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
-            val f = fraction.coerceIn(0f, 1f)
+            val f = progress().coerceIn(0f, 1f)
             if (f > 0.001f) {
                 drawArc(
                     color = cs.primary,
@@ -356,12 +707,9 @@ private fun FocusButton(label: String, primary: Boolean, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun TimeScreen(lang: Lang, state: TimeHubState) {
+private fun LiveClock(lang: Lang) {
     val cs = MaterialTheme.colorScheme
-    val tokens = LocalStyleTokens.current
-    var tool by remember { mutableIntStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
@@ -375,6 +723,23 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
             if (lang == Lang.ZH) Locale.CHINA else Locale.US,
         )
     }
+    Column(horizontalAlignment = Alignment.End) {
+        Text(timeFmt.format(Date(now)), style = MaterialTheme.typography.titleLarge, color = cs.primary)
+        Text(dateFmt.format(Date(now)), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun TimeScreen(lang: Lang, state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    var tool by remember { mutableIntStateOf(0) }
+    val toolLabels = listOf(
+        tr(lang, "Pomodoro", "番茄钟"),
+        tr(lang, "Stopwatch", "计时器"),
+        tr(lang, "Countdown", "倒计时"),
+        tr(lang, "World", "世界时钟"),
+        tr(lang, "Dates", "纪念日"),
+    )
 
     Column(
         Modifier
@@ -387,227 +752,455 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
             Column(Modifier.weight(1f)) {
                 Text(tr(lang, "Clock", "时钟"), style = MaterialTheme.typography.headlineLarge)
                 Text(
-                    tr(lang, "Pomodoro · Stopwatch · Countdown", "番茄钟 · 计时器 · 倒计时"),
+                    tr(lang, "Pomodoro · Stopwatch · Countdown · World · Dates", "番茄钟 · 计时器 · 倒计时 · 世界时钟 · 纪念日"),
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(timeFmt.format(Date(now)), style = MaterialTheme.typography.titleLarge, color = cs.primary)
-                Text(dateFmt.format(Date(now)), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            LiveClock(lang)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            toolLabels.forEachIndexed { i, label ->
+                SmallChip(label, active = tool == i) { tool = i }
             }
         }
-        Spacer(Modifier.height(14.dp))
-        SegmentedToggle(
-            options = listOf(tr(lang, "Pomodoro", "番茄钟"), tr(lang, "Stopwatch", "计时器"), tr(lang, "Countdown", "倒计时")),
-            selected = tool,
-            onSelect = { tool = it },
-            modifier = Modifier.fillMaxWidth(),
-        )
         Spacer(Modifier.height(16.dp))
-
         when (tool) {
-            1 -> {
-                val totalMinuteMs = 60000f
-                val frac = (state.swElapsedMs % 60000L) / totalMinuteMs
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TimeRing(frac) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                formatStopwatch(state.swElapsedMs),
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 56.sp, lineHeight = 62.sp, letterSpacing = (-1).sp),
-                                color = cs.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (state.swRunning) tr(lang, "running…", "计时中…")
-                                else if (state.swElapsedMs > 0L) tr(lang, "paused", "已暂停") else tr(lang, "ready", "准备就绪"),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (state.swRunning) cs.primary else cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetStopwatch() }
-                    FocusButton(tr(lang, "Lap", "计次"), primary = false, modifier = Modifier.weight(1f)) { state.addLap() }
-                    FocusButton(
-                        if (state.swRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
-                        primary = true,
-                        modifier = Modifier.weight(1f),
-                    ) { state.toggleStopwatch() }
-                }
-                Spacer(Modifier.height(12.dp))
-                if (state.swLaps.isEmpty()) {
-                    Text(
-                        tr(lang, "Laps will appear here — tap Lap while running.", "计次会显示在这里；运行中点「计次」。"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                } else {
-                    state.swLaps.forEachIndexed { i, total ->
-                        val prev = state.swLaps.getOrNull(i + 1) ?: 0L
-                        val diff = total - prev
-                        val lapNo = state.swLaps.size - i
-                        val rowShape = RoundedCornerShape(tokens.small)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(rowShape)
-                                .background(cs.surfaceVariant.copy(alpha = 0.5f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                tr(lang, "Lap $lapNo", "第 $lapNo 次"),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.width(72.dp),
-                            )
-                            Text(formatStopwatch(diff), style = MaterialTheme.typography.titleMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
-                            Text(formatStopwatch(total), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            2 -> {
-                val totalMs = state.cdDurationSec * 1000f
-                val frac = if (totalMs > 0f) state.cdRemainingMs / totalMs else 0f
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TimeRing(frac) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                formatCountdown(state.cdRemainingMs),
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp, lineHeight = 68.sp, letterSpacing = (-1).sp),
-                                color = cs.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (state.cdRunning) tr(lang, "counting down…", "倒计时中…")
-                                else if (state.cdRemainingMs <= 0L) tr(lang, "done", "时间到")
-                                else tr(lang, "ready", "准备就绪"),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (state.cdRunning) cs.primary else cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                val presets = listOf(30, 60, 180, 300, 600, 900, 1800)
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(tr(lang, "Length", "时长"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    presets.forEach { sec ->
-                        SmallChip(durationLabel(sec, lang), active = state.cdDurationSec == sec) {
-                            if (!state.cdRunning) state.selectCountdown(sec)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetCountdown() }
-                    FocusButton(
-                        if (state.cdRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
-                        primary = true,
-                        modifier = Modifier.weight(1f),
-                    ) { state.toggleCountdown() }
-                }
-                state.cdMessage?.let { msg ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(msg, style = MaterialTheme.typography.bodyMedium, color = cs.primary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            else -> {
-                val total = state.pomoSeconds(state.pomoMode).coerceAtLeast(1)
-                val frac = state.pomoRemainingSec.toFloat() / total
-                val modeLabel = when (state.pomoMode) {
-                    0 -> tr(lang, "Focus", "专注")
-                    1 -> tr(lang, "Short break", "短休")
-                    else -> tr(lang, "Long break", "长休")
-                }
-                SegmentedToggle(
-                    options = listOf(tr(lang, "Focus", "专注"), tr(lang, "Short", "短休"), tr(lang, "Long", "长休")),
-                    selected = state.pomoMode,
-                    onSelect = { state.selectPomoMode(it) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(16.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TimeRing(frac) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                formatClockSecs(state.pomoRemainingSec),
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp, lineHeight = 68.sp, letterSpacing = (-1).sp),
-                                color = cs.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (state.pomoRunning) tr(lang, "focusing…", "进行中…") else modeLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (state.pomoRunning) cs.primary else cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                val durationOptions = when (state.pomoMode) {
-                    0 -> listOf(15, 25, 45, 60)
-                    1 -> listOf(5, 10)
-                    else -> listOf(15, 20)
-                }
-                val currentMinutes = when (state.pomoMode) {
-                    0 -> state.focusMinutes
-                    1 -> state.shortMinutes
-                    else -> state.longMinutes
-                }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(tr(lang, "Length", "时长"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    durationOptions.forEach { m ->
-                        SmallChip("$m ${tr(lang, "min", "分")}", active = currentMinutes == m) {
-                            if (!state.pomoRunning) state.setPomoDuration(state.pomoMode, m)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetPomodoro() }
-                    FocusButton(
-                        if (state.pomoRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
-                        primary = true,
-                        modifier = Modifier.weight(1f),
-                    ) { state.togglePomodoro() }
-                }
-                state.pomoMessage?.let { msg ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(msg, style = MaterialTheme.typography.bodyMedium, color = cs.primary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(tokens.card))
-                        .background(cs.surfaceVariant.copy(alpha = 0.5f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(tr(lang, "Completed today", "今日完成"), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Text(tr(lang, "${state.todayCount} pomodoros", "${state.todayCount} 个番茄"), style = MaterialTheme.typography.titleMedium, color = cs.primary)
-                }
-                Spacer(Modifier.height(12.dp))
-            }
+            1 -> StopwatchPanel(lang, state)
+            2 -> CountdownPanel(lang, state)
+            3 -> WorldClockPanel(lang)
+            4 -> EventsPanel(lang)
+            else -> PomodoroPanel(lang, state)
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PomodoroPanel(lang: Lang, state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    SegmentedToggle(
+        options = listOf(tr(lang, "Focus", "专注"), tr(lang, "Short", "短休"), tr(lang, "Long", "长休")),
+        selected = state.pomoMode,
+        onSelect = { state.selectPomoMode(it) },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(16.dp))
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val totalSec = state.pomoSeconds(state.pomoMode).coerceAtLeast(1)
+        TimeRing(progress = { state.pomoRemainingMs / (totalSec * 1000f) }) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    formatClockSecs(state.pomoRemainingSec),
+                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp, lineHeight = 68.sp, letterSpacing = (-1).sp),
+                    color = cs.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.pomoRunning) tr(lang, "focusing…", "进行中…") else when (state.pomoMode) {
+                        0 -> tr(lang, "Focus", "专注")
+                        1 -> tr(lang, "Short break", "短休")
+                        else -> tr(lang, "Long break", "长休")
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (state.pomoRunning) cs.primary else cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    state.focusTaskTitle?.let { title ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            SmallChip(tr(lang, "Task: $title  ×", "关联待办：$title  ×")) { state.linkTask(null) }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+    val durationOptions = when (state.pomoMode) {
+        0 -> listOf(15, 25, 45, 60)
+        1 -> listOf(5, 10)
+        else -> listOf(15, 20)
+    }
+    val currentMinutes = when (state.pomoMode) {
+        0 -> state.focusMinutes
+        1 -> state.shortMinutes
+        else -> state.longMinutes
+    }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(tr(lang, "Length", "时长"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+        durationOptions.forEach { m ->
+            SmallChip("$m ${tr(lang, "min", "分")}", active = currentMinutes == m) {
+                if (!state.pomoRunning) state.setPomoDuration(state.pomoMode, m)
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(tr(lang, "Ambience", "背景声"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+        SmallChip(tr(lang, "Off", "关"), active = state.ambienceMode == 0) { state.setAmbience(0) }
+        SmallChip(tr(lang, "White noise", "白噪音"), active = state.ambienceMode == 1) { state.setAmbience(1) }
+        SmallChip(tr(lang, "Metronome", "节拍器"), active = state.ambienceMode == 2) { state.setAmbience(2) }
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetPomodoro() }
+        FocusButton(
+            if (state.pomoRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
+            primary = true,
+            modifier = Modifier.weight(1f),
+        ) { state.togglePomodoro(lang) }
+    }
+    state.pomoMessage?.let { msg ->
+        Spacer(Modifier.height(10.dp))
+        Text(msg, style = MaterialTheme.typography.bodyMedium, color = cs.primary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    }
+    Spacer(Modifier.height(12.dp))
+    ClockStatsCard(lang, state)
+}
+
+@Composable
+private fun ClockStatsCard(lang: Lang, state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val context = LocalContext.current
+    val todoStore = remember { TodoStore(context) }
+    val vocabStore = remember { VocabStore(context) }
+    val pomos = state.todayCount
+    val focusMins = state.todayFocusMinutes
+    val doneToday = todoStore.load().count { it.done && it.completedAt > 0L && isToday(it.completedAt) }
+    val wordsToday = vocabStore.todayCount()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.card))
+            .background(cs.surfaceVariant.copy(alpha = 0.5f))
+            .padding(12.dp),
+    ) {
+        Text(
+            tr(lang, "Today", "今日"),
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            StatCell(tr(lang, "Pomodoros", "番茄"), "$pomos")
+            StatCell(tr(lang, "Focus", "专注"), "${focusMins}m")
+            StatCell(tr(lang, "Tasks done", "完成待办"), "$doneToday")
+            StatCell(tr(lang, "Words", "复习单词"), "$wordsToday")
+        }
+    }
+}
+
+@Composable
+private fun StatCell(label: String, value: String) {
+    val cs = MaterialTheme.colorScheme
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleLarge, color = cs.primary, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+private fun StopwatchReadout(state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    Text(
+        formatStopwatch(state.swElapsedMs),
+        style = MaterialTheme.typography.displayLarge.copy(fontSize = 56.sp, lineHeight = 62.sp, letterSpacing = (-1).sp),
+        color = cs.onSurface,
+    )
+}
+
+@Composable
+private fun StopwatchPanel(lang: Lang, state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        TimeRing(progress = { (state.swElapsedMs % 60000L) / 60000f }) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                StopwatchReadout(state)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.swRunning) tr(lang, "running…", "计时中…")
+                    else if (state.swElapsedMs > 0L) tr(lang, "paused", "已暂停") else tr(lang, "ready", "准备就绪"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (state.swRunning) cs.primary else cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetStopwatch() }
+        FocusButton(tr(lang, "Lap", "计次"), primary = false, modifier = Modifier.weight(1f)) { state.addLap() }
+        FocusButton(
+            if (state.swRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
+            primary = true,
+            modifier = Modifier.weight(1f),
+        ) { state.toggleStopwatch() }
+    }
+    Spacer(Modifier.height(12.dp))
+    if (state.swLaps.isEmpty()) {
+        Text(
+            tr(lang, "Laps will appear here — tap Lap while running.", "计次会显示在这里；运行中点「计次」。"),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+    } else {
+        state.swLaps.forEachIndexed { i, total ->
+            val prev = state.swLaps.getOrNull(i + 1) ?: 0L
+            val diff = total - prev
+            val lapNo = state.swLaps.size - i
+            val rowShape = RoundedCornerShape(tokens.small)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clip(rowShape)
+                    .background(cs.surfaceVariant.copy(alpha = 0.5f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    tr(lang, "Lap $lapNo", "第 $lapNo 次"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.width(72.dp),
+                )
+                Text(formatStopwatch(diff), style = MaterialTheme.typography.titleMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
+                Text(formatStopwatch(total), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountdownPanel(lang: Lang, state: TimeHubState) {
+    val cs = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val totalMs = state.cdDurationSec * 1000f
+        TimeRing(progress = { if (totalMs > 0f) state.cdRemainingMs / totalMs else 0f }) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    formatCountdown(state.cdRemainingSec),
+                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp, lineHeight = 68.sp, letterSpacing = (-1).sp),
+                    color = cs.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.cdRunning) tr(lang, "counting down…", "倒计时中…")
+                    else if (state.cdRemainingMs <= 0L && state.cdRemainingSec <= 0) tr(lang, "done", "时间到")
+                    else tr(lang, "ready", "准备就绪"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (state.cdRunning) cs.primary else cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    val presets = listOf(30, 60, 180, 300, 600, 900, 1800)
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(tr(lang, "Length", "时长"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+        presets.forEach { sec ->
+            SmallChip(durationLabel(sec, lang), active = state.cdDurationSec == sec) {
+                if (!state.cdRunning) state.selectCountdown(sec)
+            }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FocusButton(tr(lang, "Reset", "重置"), primary = false, modifier = Modifier.weight(1f)) { state.resetCountdown() }
+        FocusButton(
+            if (state.cdRunning) tr(lang, "Pause", "暂停") else tr(lang, "Start", "开始"),
+            primary = true,
+            modifier = Modifier.weight(1f),
+        ) { state.toggleCountdown(lang) }
+    }
+    state.cdMessage?.let { msg ->
+        Spacer(Modifier.height(10.dp))
+        Text(msg, style = MaterialTheme.typography.bodyMedium, color = cs.primary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+private data class WorldCity(val tz: String, val en: String, val zh: String)
+
+private val WORLD_CITIES = listOf(
+    WorldCity("Asia/Shanghai", "Beijing", "北京"),
+    WorldCity("Asia/Tokyo", "Tokyo", "东京"),
+    WorldCity("Asia/Singapore", "Singapore", "新加坡"),
+    WorldCity("Europe/London", "London", "伦敦"),
+    WorldCity("Europe/Paris", "Paris", "巴黎"),
+    WorldCity("America/New_York", "New York", "纽约"),
+    WorldCity("America/Los_Angeles", "Los Angeles", "洛杉矶"),
+    WorldCity("Australia/Sydney", "Sydney", "悉尼"),
+)
+
+@Composable
+private fun WorldClockPanel(lang: Lang) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val localOffset = TimeZone.getDefault().getOffset(now)
+    WORLD_CITIES.forEach { city ->
+        val tz = TimeZone.getTimeZone(city.tz)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }
+        val dayFmt = SimpleDateFormat("EEE", if (lang == Lang.ZH) Locale.CHINA else Locale.US).apply { timeZone = tz }
+        val diffMin = (tz.getOffset(now) - localOffset) / 60000
+        val sign = if (diffMin >= 0) "+" else "-"
+        val absMin = kotlin.math.abs(diffMin)
+        val diffLabel = when {
+            diffMin == 0 -> tr(lang, "same as local", "与本地相同")
+            else -> "$sign${absMin / 60}:${"%02d".format(absMin % 60)}"
+        }
+        val shape = RoundedCornerShape(tokens.card)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(shape)
+                .background(cs.surfaceVariant.copy(alpha = 0.5f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(tr(lang, city.en, city.zh), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                Text(
+                    tr(lang, "${city.tz.replace('_', ' ')} · $diffLabel", "${city.tz.replace('_', ' ')} · $diffLabel"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(timeFmt.format(Date(now)), style = MaterialTheme.typography.headlineMedium, color = cs.primary)
+                Text(dayFmt.format(Date(now)), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventsPanel(lang: Lang) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val context = LocalContext.current
+    val store = remember { EventStore(context) }
+    val events = remember { mutableStateListOf<CountdownEvent>().apply { addAll(store.load()) } }
+    var title by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun add() {
+        val t = title.trim()
+        val d = date.trim()
+        val cal = parseEventDate(d)
+        if (t.isEmpty()) {
+            error = tr(lang, "Enter a title first", "先输入标题")
+            return
+        }
+        if (cal == null) {
+            error = tr(lang, "Use a date like 2026-12-31", "日期格式示例：2026-12-31")
+            return
+        }
+        val id = (events.maxOfOrNull { it.id } ?: 0L) + 1L
+        events.add(CountdownEvent(id, t, d))
+        store.save(events)
+        title = ""
+        date = ""
+        error = null
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it; error = null },
+            placeholder = { Text(tr(lang, "Event title…", "事件标题…")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.weight(1.25f),
+        )
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(
+            value = date,
+            onValueChange = { date = it; error = null },
+            placeholder = { Text("2026-12-31") },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = { add() },
+            shape = RoundedCornerShape(tokens.button),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        ) { Text(tr(lang, "Add", "添加")) }
+    }
+    error?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error)
+    }
+    Spacer(Modifier.height(10.dp))
+    if (events.isEmpty()) {
+        Text(
+            tr(lang, "Add birthdays, exams or holidays and see the day count here.", "添加生日、考试、假期，这里会显示还有多少天。"),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+    } else {
+        val sorted = events.sortedBy { parseEventDate(it.date)?.timeInMillis ?: Long.MAX_VALUE }
+        sorted.forEach { ev ->
+            val cal = parseEventDate(ev.date)
+            val days = cal?.let { daysUntil(it) }
+            val shape = RoundedCornerShape(tokens.card)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(shape)
+                    .background(cs.surfaceVariant.copy(alpha = 0.5f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(ev.title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    Text(ev.date, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    val label = when {
+                        days == null -> "—"
+                        days == 0L -> tr(lang, "Today", "就是今天")
+                        days > 0 -> tr(lang, "in $days days", "还有 $days 天")
+                        else -> tr(lang, "${-days} days ago", "已过 ${-days} 天")
+                    }
+                    Text(label, style = MaterialTheme.typography.titleMedium, color = if (days != null && days >= 0) cs.primary else cs.onSurfaceVariant, maxLines = 1)
+                }
+                TextButton(onClick = {
+                    events.removeAll { it.id == ev.id }
+                    store.save(events)
+                }) { Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant) }
+            }
+        }
     }
 }
 
@@ -615,50 +1208,8 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
 /*  Todo list                                                          */
 /* ------------------------------------------------------------------ */
 
-private data class TodoItem(
-    val id: Long,
-    val text: String,
-    val done: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-)
-
-private class TodoStore(context: Context) {
-    private val sp = context.getSharedPreferences("lumen_todos", Context.MODE_PRIVATE)
-
-    fun load(): List<TodoItem> = runCatching {
-        val arr = JSONArray(sp.getString("items", "[]") ?: "[]")
-        (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val text = o.optString("text")
-            if (text.isBlank()) null
-            else TodoItem(
-                id = o.optLong("id", i + 1L),
-                text = text,
-                done = o.optBoolean("done", false),
-                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-            )
-        }
-    }.getOrDefault(emptyList())
-
-    fun save(items: List<TodoItem>) {
-        runCatching {
-            val arr = JSONArray()
-            items.forEach { item ->
-                arr.put(
-                    JSONObject()
-                        .put("id", item.id)
-                        .put("text", item.text)
-                        .put("done", item.done)
-                        .put("createdAt", item.createdAt)
-                )
-            }
-            sp.edit().putString("items", arr.toString()).apply()
-        }
-    }
-}
-
 @Composable
-internal fun TodosScreen(lang: Lang) {
+internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val style = LocalUiStyle.current
@@ -804,7 +1355,11 @@ internal fun TodosScreen(lang: Lang) {
                                 .clickable {
                                     val idx = items.indexOfFirst { it.id == item.id }
                                     if (idx >= 0) {
-                                        items[idx] = item.copy(done = !item.done)
+                                        val nowDone = !item.done
+                                        items[idx] = item.copy(
+                                            done = nowDone,
+                                            completedAt = if (nowDone) System.currentTimeMillis() else 0L,
+                                        )
                                         save()
                                     }
                                 },
@@ -813,15 +1368,30 @@ internal fun TodosScreen(lang: Lang) {
                             if (item.done) Text("✓", style = MaterialTheme.typography.bodySmall, color = cs.onPrimary)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Text(
-                            item.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
-                            textDecoration = if (item.done) TextDecoration.LineThrough else null,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).clickable { editing = item }.padding(vertical = 4.dp),
-                        )
+                        Column(
+                            Modifier.weight(1f).clickable { editing = item }.padding(vertical = 4.dp)
+                        ) {
+                            Text(
+                                item.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
+                                textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.focusMinutes > 0) {
+                                Text(
+                                    tr(lang, "Focused ${item.focusMinutes} min", "已专注 ${item.focusMinutes} 分钟"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                )
+                            }
+                        }
+                        if (!item.done) {
+                            TextButton(onClick = { onFocusTask(item.text) }) {
+                                Text(tr(lang, "Focus", "专注"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                            }
+                        }
                         TextButton(onClick = {
                             items.removeAll { it.id == item.id }
                             save()

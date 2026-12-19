@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 object Backup {
-    private val names = listOf("lumen_prefs", "lumen_words", "lumen_scratch", "lumen_history", "lumen_focus", "lumen_todos")
+    private val names = listOf("lumen_prefs", "lumen_words", "lumen_scratch", "lumen_history", "lumen_focus", "lumen_todos", "lumen_events")
 
     fun exportBackup(context: Context): String {
         val root = JSONObject()

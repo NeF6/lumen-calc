@@ -130,6 +130,10 @@ private class Prefs(context: Context) {
         get() = if (sp.contains("keyOutlines")) sp.getBoolean("keyOutlines", false) else uiStyle == UiStyle.SHARP
         set(value) = sp.edit().putBoolean("keyOutlines", value).apply()
 
+    var dockTimeoutSec: Int
+        get() = sp.getInt("dockTimeoutSec", 2).coerceIn(0, 60)
+        set(value) = sp.edit().putInt("dockTimeoutSec", value.coerceIn(0, 60)).apply()
+
     var piDigits: Int
         get() = sp.getInt("piDigits", 15)
         set(value) = sp.edit().putInt("piDigits", value).apply()
@@ -169,6 +173,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var uiStyle by remember { mutableStateOf(prefs.uiStyle) }
     var keyOutlines by remember { mutableStateOf(prefs.keyOutlines) }
+    var dockTimeoutSec by remember { mutableStateOf(prefs.dockTimeoutSec) }
     var piDigits by remember { mutableStateOf(prefs.piDigits) }
     var palette by remember { mutableStateOf(prefs.palette) }
     var textScale by remember { mutableStateOf(prefs.textScale) }
@@ -256,6 +261,8 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
                             onStyleChange = { uiStyle = it; prefs.uiStyle = it },
                             keyOutlines = keyOutlines,
                             onKeyOutlinesChange = { keyOutlines = it; prefs.keyOutlines = it },
+                            dockTimeoutSec = dockTimeoutSec,
+                            onDockTimeoutChange = { dockTimeoutSec = it; prefs.dockTimeoutSec = it },
                             palette = palette,
                             onPaletteChange = { palette = it; prefs.palette = it },
                             textScale = textScale,
@@ -601,6 +608,8 @@ private fun MainScreen(
     onStyleChange: (UiStyle) -> Unit,
     keyOutlines: Boolean,
     onKeyOutlinesChange: (Boolean) -> Unit,
+    dockTimeoutSec: Int,
+    onDockTimeoutChange: (Int) -> Unit,
     palette: AppPalette,
     onPaletteChange: (AppPalette) -> Unit,
     textScale: Float,
@@ -634,7 +643,7 @@ private fun MainScreen(
     LaunchedEffect(lang) {
         while (true) {
             timeHub.tick(lang)
-            delay(100)
+            delay(16)
         }
     }
     LaunchedEffect(timeHub.beepTick) {
@@ -645,9 +654,9 @@ private fun MainScreen(
     var activityTick by remember { mutableIntStateOf(0) }
     val lastActivity = remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(dockVisible, activityTick) {
-        if (dockVisible) {
-            delay(2000)
+    LaunchedEffect(dockVisible, activityTick, dockTimeoutSec) {
+        if (dockVisible && dockTimeoutSec > 0) {
+            delay(dockTimeoutSec * 1000L)
             dockVisible = false
         }
     }
@@ -673,7 +682,14 @@ private fun MainScreen(
                 MainTab.NOTES -> NotesScreen(lang)
                 MainTab.WORDS -> WordsScreen(lang)
                 MainTab.FOCUS -> TimeScreen(lang, timeHub)
-                MainTab.TODOS -> TodosScreen(lang)
+                MainTab.TODOS -> TodosScreen(
+                    lang = lang,
+                    onFocusTask = { title ->
+                        timeHub.linkTask(title)
+                        tab = MainTab.FOCUS
+                        activityTick += 1
+                    },
+                )
                 MainTab.SETTINGS -> SettingsScreen(
                     lang = lang,
                     currentFont = currentFont,
@@ -687,6 +703,8 @@ private fun MainScreen(
                     onStyleChange = onStyleChange,
                     keyOutlines = keyOutlines,
                     onKeyOutlinesChange = onKeyOutlinesChange,
+                    dockTimeoutSec = dockTimeoutSec,
+                    onDockTimeoutChange = onDockTimeoutChange,
                     onPaletteChange = onPaletteChange,
                     textScale = textScale,
                     onTextScaleChange = onTextScaleChange,
@@ -2360,6 +2378,8 @@ private fun SettingsScreen(
     onStyleChange: (UiStyle) -> Unit,
     keyOutlines: Boolean,
     onKeyOutlinesChange: (Boolean) -> Unit,
+    dockTimeoutSec: Int,
+    onDockTimeoutChange: (Int) -> Unit,
     onPaletteChange: (AppPalette) -> Unit,
     textScale: Float,
     onTextScaleChange: (Float) -> Unit,
@@ -2434,6 +2454,42 @@ private fun SettingsScreen(
             onSelect = { onThemeChange(when (it) { 0 -> ThemeMode.SYSTEM; 1 -> ThemeMode.LIGHT; else -> ThemeMode.DARK }) },
             modifier = Modifier.fillMaxWidth(),
         )
+
+        Spacer(Modifier.height(8.dp))
+        SectionLabel(tr(lang, "Auto-hide dock", "底栏自动收起"))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (dockTimeoutSec == 0) tr(lang, "Always visible", "常驻不收起")
+                else tr(lang, "Hide after $dockTimeoutSec s", "无操作 ${dockTimeoutSec} 秒后收起"),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (dockTimeoutSec == 0) tr(lang, "Off", "关") else "${dockTimeoutSec}s",
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.primary,
+            )
+        }
+        Slider(
+            value = dockTimeoutSec.toFloat(),
+            onValueChange = { v -> onDockTimeoutChange(v.roundToInt().coerceIn(0, 30)) },
+            valueRange = 0f..30f,
+            steps = 29,
+            colors = SliderDefaults.colors(
+                thumbColor = cs.primary,
+                activeTrackColor = cs.primary,
+                inactiveTrackColor = cs.surfaceVariant,
+                activeTickColor = cs.onPrimary,
+                inactiveTickColor = cs.onSurfaceVariant,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            Text(tr(lang, "Always", "常驻"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            Text(tr(lang, "30 s", "30 秒"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+        }
 
         SectionLabel(tr(lang, "Color", "配色"))
         Row(
@@ -2600,7 +2656,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text("Lumen Calc · 2.3", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("Lumen Calc · 2.3.067", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2610,7 +2666,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3
+            Lumen Calc 2.3.067
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

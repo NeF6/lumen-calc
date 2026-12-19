@@ -40,4 +40,30 @@
             <extra android:name="tab" android:value="words" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="clock"
+        android:enabled="true"
+        android:icon="@drawable/ic_timer"
+        android:shortcutShortLabel="@string/sc_clock"
+        android:shortcutLongLabel="@string/sc_clock_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="clock" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="todos"
+        android:enabled="true"
+        android:icon="@drawable/ic_tasks"
+        android:shortcutShortLabel="@string/sc_todos"
+        android:shortcutLongLabel="@string/sc_todos_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="todos" />
+        </intent>
+    </shortcut>
 </shortcuts>

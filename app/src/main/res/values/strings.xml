@@ -6,4 +6,8 @@
     <string name="sc_notes_long">Open scratchpad</string>
     <string name="sc_words">Words</string>
     <string name="sc_words_long">Review words</string>
+    <string name="sc_clock">时钟</string>
+    <string name="sc_clock_long">打开时钟 / 番茄钟</string>
+    <string name="sc_todos">待办</string>
+    <string name="sc_todos_long">打开待办清单</string>
 </resources>
