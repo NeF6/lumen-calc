@@ -1198,6 +1198,16 @@ private fun EventsPanel(lang: Lang) {
     var title by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteEvent by remember { mutableStateOf<CountdownEvent?>(null) }
+    var undoEvents by remember { mutableStateOf<List<CountdownEvent>?>(null) }
+    var undoMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoMsg) {
+        if (undoMsg != null) {
+            delay(10_000)
+            undoMsg = null
+            undoEvents = null
+        }
+    }
 
     fun add() {
         val t = title.trim()
@@ -1220,6 +1230,8 @@ private fun EventsPanel(lang: Lang) {
         error = null
     }
 
+    Box(Modifier.fillMaxWidth()) {
+    Column {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = title,
@@ -1284,15 +1296,46 @@ private fun EventsPanel(lang: Lang) {
                     }
                     Text(label, style = MaterialTheme.typography.titleMedium, color = if (days != null && days >= 0) cs.primary else cs.onSurfaceVariant, maxLines = 1)
                 }
-                TextButton(onClick = {
-                    events.removeAll { it.id == ev.id }
-                    store.save(events)
-                    EventWidgetProvider.refresh(context)
-                }) { Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant) }
+                TextButton(onClick = { pendingDeleteEvent = ev }) {
+                    Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
+                }
             }
         }
     }
+    }
+        if (undoEvents != null && undoMsg != null) {
+            UndoToast(
+                message = undoMsg!!,
+                lang = lang,
+                onUndo = {
+                    undoEvents?.let { events.clear(); events.addAll(it); store.save(events); EventWidgetProvider.refresh(context) }
+                    undoEvents = null
+                    undoMsg = null
+                },
+                onDismiss = { undoEvents = null; undoMsg = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            )
+        }
+    }
+
+    pendingDeleteEvent?.let { ev ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this countdown?", "删除这个纪念日？"),
+            message = tr(lang, "“${ev.title}” will be removed. You can undo within 10 seconds.", "“${ev.title}” 将被删除，10 秒内可撤回。"),
+            onConfirm = {
+                undoEvents = events.toList()
+                events.removeAll { it.id == ev.id }
+                store.save(events)
+                EventWidgetProvider.refresh(context)
+                undoMsg = tr(lang, "Countdown deleted", "已删除纪念日")
+                pendingDeleteEvent = null
+            },
+            onDismiss = { pendingDeleteEvent = null },
+        )
+    }
 }
+
 
 /* ------------------------------------------------------------------ */
 /*  Todo list                                                          */
@@ -1309,6 +1352,17 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
     var newText by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<TodoItem?>(null) }
+    var pendingTodoDelete by remember { mutableStateOf<TodoItem?>(null) }
+    var pendingClearDone by remember { mutableStateOf(false) }
+    var undoItems by remember { mutableStateOf<List<TodoItem>?>(null) }
+    var undoMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoMsg) {
+        if (undoMsg != null) {
+            delay(10_000)
+            undoMsg = null
+            undoItems = null
+        }
+    }
     var showCalendar by remember { mutableStateOf(false) }
     var selectedDay by remember { mutableStateOf<Long?>(null) }
     var monthAnchor by remember {
@@ -1347,6 +1401,7 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
         save()
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -1411,10 +1466,7 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
             SmallChip(tr(lang, "To do $activeCount", "未完成 $activeCount"), active = filter == 1) { filter = 1 }
             SmallChip(tr(lang, "Done $doneCount", "已完成 $doneCount"), active = filter == 2) { filter = 2 }
             if (doneCount > 0) {
-                SmallChip(tr(lang, "Clear done", "清除已完成")) {
-                    items.removeAll { it.done }
-                    save()
-                }
+                SmallChip(tr(lang, "Clear done", "清除已完成")) { pendingClearDone = true }
             }
             SmallChip(tr(lang, "Calendar", "日历"), active = showCalendar) { showCalendar = !showCalendar }
             daySel?.let { d ->
@@ -1508,10 +1560,7 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
                                 Text(tr(lang, "Focus", "专注"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
                             }
                         }
-                        TextButton(onClick = {
-                            items.removeAll { it.id == item.id }
-                            save()
-                        }) {
+                        TextButton(onClick = { pendingTodoDelete = item }) {
                             Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
                         }
                     }
@@ -1519,6 +1568,51 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+        if (undoItems != null && undoMsg != null) {
+            UndoToast(
+                message = undoMsg!!,
+                lang = lang,
+                onUndo = {
+                    undoItems?.let { items.clear(); items.addAll(it); save() }
+                    undoMsg = null
+                    undoItems = null
+                },
+                onDismiss = { undoMsg = null; undoItems = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            )
+        }
+    }
+
+    pendingTodoDelete?.let { item ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this task?", "删除这个待办？"),
+            message = tr(lang, "This task will be removed. You can undo within 10 seconds.", "这个待办将被删除，10 秒内可撤回。"),
+            onConfirm = {
+                undoItems = items.toList()
+                items.removeAll { it.id == item.id }
+                save()
+                undoMsg = tr(lang, "Task deleted", "已删除待办")
+                pendingTodoDelete = null
+            },
+            onDismiss = { pendingTodoDelete = null },
+        )
+    }
+    if (pendingClearDone) {
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Clear completed tasks?", "清除已完成待办？"),
+            message = tr(lang, "${doneCount} completed task(s) will be removed. You can undo within 10 seconds.", "将删除 ${doneCount} 项已完成待办，10 秒内可撤回。"),
+            onConfirm = {
+                undoItems = items.toList()
+                items.removeAll { it.done }
+                save()
+                undoMsg = tr(lang, "Completed tasks cleared", "已清除已完成待办")
+                pendingClearDone = false
+            },
+            onDismiss = { pendingClearDone = false },
+        )
     }
 
     editing?.let { item ->

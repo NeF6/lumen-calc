@@ -316,6 +316,12 @@ private class HistoryStore(context: Context) {
         sp.edit().putString("list", "[]").apply()
     }
 
+    fun saveAll(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        sp.edit().putString("list", arr.toString()).apply()
+    }
+
     fun remove(item: String): List<String> {
         val list = load().filter { it != item }
         val arr = JSONArray()
@@ -901,6 +907,17 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
     val haptic = LocalHapticFeedback.current
     val historyStore = remember { HistoryStore(context) }
     var history by remember { mutableStateOf(historyStore.load()) }
+    var pendingClearHistory by remember { mutableStateOf(false) }
+    var pendingRemoveHistory by remember { mutableStateOf<String?>(null) }
+    var undoHistoryList by remember { mutableStateOf<List<String>?>(null) }
+    var undoHistoryMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoHistoryMsg) {
+        if (undoHistoryMsg != null) {
+            delay(10_000)
+            undoHistoryMsg = null
+            undoHistoryList = null
+        }
+    }
     var showHistory by remember { mutableStateOf(false) }
     var expression by rememberSaveable { mutableStateOf("") }
     var degrees by rememberSaveable { mutableStateOf(true) }
@@ -1198,9 +1215,22 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr(lang, "History", "历史记录"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { historyStore.clear(); history = emptyList() }) {
+                    TextButton(onClick = { if (history.isNotEmpty()) pendingClearHistory = true }) {
                         Text(tr(lang, "Clear", "清空"))
                     }
+                }
+                if (undoHistoryList != null && undoHistoryMsg != null) {
+                    UndoToast(
+                        message = undoHistoryMsg!!,
+                        lang = lang,
+                        onUndo = {
+                            undoHistoryList?.let { historyStore.saveAll(it); history = it }
+                            undoHistoryList = null
+                            undoHistoryMsg = null
+                        },
+                        onDismiss = { undoHistoryList = null; undoHistoryMsg = null },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
                 }
                 if (history.isEmpty()) {
                     Text(
@@ -1232,7 +1262,7 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
                                         }
                                         .padding(vertical = 6.dp),
                                 )
-                                TextButton(onClick = { history = historyStore.remove(item) }) {
+                                TextButton(onClick = { pendingRemoveHistory = item }) {
                                     Text("×", color = cs.onSurfaceVariant)
                                 }
                             }
@@ -1241,6 +1271,36 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
                 }
             }
         }
+    }
+
+    if (pendingClearHistory) {
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Clear calculation history?", "清空计算历史？"),
+            message = tr(lang, "All saved calculations will be removed. You can undo within 10 seconds.", "将删除所有已保存的计算记录，10 秒内可撤回。"),
+            onConfirm = {
+                undoHistoryList = history
+                historyStore.clear()
+                history = emptyList()
+                undoHistoryMsg = tr(lang, "History cleared", "已清空历史记录")
+                pendingClearHistory = false
+            },
+            onDismiss = { pendingClearHistory = false },
+        )
+    }
+    pendingRemoveHistory?.let { item ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this record?", "删除这条记录？"),
+            message = tr(lang, "“$item” will be removed. You can undo within 10 seconds.", "“$item” 将被删除，10 秒内可撤回。"),
+            onConfirm = {
+                undoHistoryList = history
+                history = historyStore.remove(item)
+                undoHistoryMsg = tr(lang, "Record deleted", "已删除记录")
+                pendingRemoveHistory = null
+            },
+            onDismiss = { pendingRemoveHistory = null },
+        )
     }
 }
 
@@ -1582,34 +1642,34 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                 drawLine(axisColor, Offset(0f, originY), Offset(size.width, originY), 2f)
                 drawLine(axisColor, Offset(originX, 0f), Offset(originX, size.height), 2f)
                 series.forEach { item ->
-                    val path = Path()
-                    var started = false
-                    var px = 0f
-                    while (px <= size.width) {
-                        val wx = (px - originX) / scale
-                        val y = evalFunction(item.expr, wx.toDouble())
-                        if (y == null || y.isNaN() || y.isInfinite()) {
-                            started = false
-                        } else {
-                            val py = originY - (y * scale).toFloat()
-                            if (py > -size.height && py < size.height * 2) {
-                                if (!started) {
-                                    path.moveTo(px, py)
-                                    started = true
-                                } else {
-                                    path.lineTo(px, py)
-                                }
-                            } else {
-                                started = false
-                            }
-                        }
-                        px += 2f
-                    }
-                    drawPath(
-                        path,
-                        color = colors[item.colorIndex % colors.size],
-                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    val color = colors[item.colorIndex % colors.size]
+                    val segments = curveSegments(
+                        item.expr,
+                        ((0f - originX) / scale).toDouble(),
+                        ((size.width - originX) / scale).toDouble(),
+                        (1f / scale).toDouble(),
                     )
+                    segments.forEach { seg ->
+                        if (seg.size == 1) {
+                            drawCircle(
+                                color = color,
+                                radius = 1.5.dp.toPx(),
+                                center = Offset((originX + seg[0].first * scale).toFloat(), (originY - seg[0].second * scale).toFloat()),
+                            )
+                        } else if (seg.size > 1) {
+                            val path = Path()
+                            seg.forEachIndexed { i, p ->
+                                val px = (originX + p.first * scale).toFloat()
+                                val py = (originY - p.second * scale).toFloat()
+                                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            }
+                            drawPath(
+                                path,
+                                color = color,
+                                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1862,6 +1922,8 @@ private fun neatenStroke(stroke: InkStroke): InkStroke {
     return stroke
 }
 
+private data class ScratchSnap(val pages: List<List<InkStroke>>, val pageIndex: Int, val notes: List<StickyNote>)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesScreen(lang: Lang) {
@@ -1895,9 +1957,56 @@ private fun NotesScreen(lang: Lang) {
     var stickyText by remember { mutableStateOf("") }
     var ocrText by remember { mutableStateOf<String?>(null) }
     val palette = listOf(cs.onSurface, cs.primary, cs.secondary, cs.error, cs.tertiary)
+    val undoStack = remember { mutableStateListOf<ScratchSnap>() }
+    val redoStack = remember { mutableStateListOf<ScratchSnap>() }
+    var pendingAction by remember { mutableStateOf<String?>(null) }
+    var toastMsg by remember { mutableStateOf<String?>(null) }
+    var toastAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    LaunchedEffect(toastMsg) {
+        if (toastMsg != null) {
+            delay(10_000)
+            toastMsg = null
+            toastAction = null
+        }
+    }
 
     fun save() {
         store.save(pages, pageIndex)
+    }
+
+    fun snap(): ScratchSnap = ScratchSnap(pages.map { it.toList() }, pageIndex, notes.toList())
+
+    fun applySnap(snap: ScratchSnap) {
+        pages.clear()
+        pages.addAll(snap.pages.ifEmpty { listOf(emptyList()) })
+        pageIndex = snap.pageIndex.coerceIn(0, pages.lastIndex)
+        notes.clear()
+        notes.addAll(snap.notes)
+        selection = emptySet()
+        current = emptyList()
+        selDrag = null
+        scale = 1f
+        offset = Offset.Zero
+        store.save(pages, pageIndex)
+        store.saveNotes(notes)
+    }
+
+    fun pushUndo(before: ScratchSnap) {
+        undoStack.add(before)
+        if (undoStack.size > 60) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+
+    fun undoStep() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        redoStack.add(snap())
+        applySnap(prev)
+    }
+
+    fun redoStep() {
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.add(snap())
+        applySnap(next)
     }
 
     fun switchPage(index: Int) {
@@ -1983,21 +2092,28 @@ private fun NotesScreen(lang: Lang) {
 
     fun deleteSelection() {
         if (selection.isEmpty()) return
+        val before = snap()
         pages[pageIndex] = pages[pageIndex].filterIndexed { index, _ -> index !in selection }
         selection = emptySet()
+        pushUndo(before)
         save()
+        toastMsg = tr(lang, "Selection deleted", "已删除所选笔画")
+        toastAction = { undoStep() }
     }
 
     fun copySelection() {
         if (selection.isEmpty()) return
+        val before = snap()
         val delta = Offset(24.dp.value / scale, 24.dp.value / scale)
         val copies = pages[pageIndex].filterIndexed { index, _ -> index in selection }
             .map { it.copy(points = it.points.map { p -> p + delta }) }
         pages[pageIndex] = pages[pageIndex] + copies
         selection = emptySet()
+        pushUndo(before)
         save()
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -2006,21 +2122,20 @@ private fun NotesScreen(lang: Lang) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr(lang, "Scratchpad", "草稿纸"), style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+            HistoryIconButton(
+                enabled = undoStack.isNotEmpty(),
+                icon = R.drawable.ic_undo,
+                contentDescription = tr(lang, "Undo", "撤销"),
+            ) { undoStep() }
+            Spacer(Modifier.width(4.dp))
+            HistoryIconButton(
+                enabled = redoStack.isNotEmpty(),
+                icon = R.drawable.ic_redo,
+                contentDescription = tr(lang, "Redo", "重做"),
+            ) { redoStep() }
+            Spacer(Modifier.width(4.dp))
             TextButton(onClick = {
-                if (pages[pageIndex].isNotEmpty()) {
-                    pages[pageIndex] = pages[pageIndex].dropLast(1)
-                    selection = emptySet()
-                    save()
-                }
-            }) {
-                Text(tr(lang, "Undo", "撤销"))
-            }
-            TextButton(onClick = {
-                if (pages[pageIndex].isNotEmpty()) {
-                    pages[pageIndex] = emptyList()
-                    selection = emptySet()
-                    save()
-                }
+                if (pages[pageIndex].isNotEmpty()) pendingAction = "clear"
             }) {
                 Text(tr(lang, "Clear", "清空"))
             }
@@ -2067,7 +2182,7 @@ private fun NotesScreen(lang: Lang) {
             ) {
                 SmallChip(tr(lang, "Move by drag", "拖动移动"), active = tool == 2) { tool = 2 }
                 SmallChip(tr(lang, "Copy", "复制")) { copySelection() }
-                SmallChip(tr(lang, "Delete", "删除")) { deleteSelection() }
+                SmallChip(tr(lang, "Delete", "删除")) { pendingAction = "deleteSelection" }
                 SmallChip(tr(lang, "Clear", "取消")) { selection = emptySet() }
             }
         }
@@ -2085,14 +2200,13 @@ private fun NotesScreen(lang: Lang) {
                 Text("${pageIndex + 1} / ${pages.size}", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
                 SmallChip("›") { if (pageIndex < pages.lastIndex) switchPage(pageIndex + 1) }
                 SmallChip("+") {
+                    val before = snap()
                     pages.add(emptyList())
                     switchPage(pages.lastIndex)
+                    pushUndo(before)
                 }
                 SmallChip("−") {
-                    if (pages.size > 1) {
-                        pages.removeAt(pageIndex)
-                        switchPage(pageIndex.coerceAtMost(pages.lastIndex))
-                    }
+                    if (pages.size > 1) pendingAction = "deletePage"
                 }
             }
             SmallChip(
@@ -2143,6 +2257,8 @@ private fun NotesScreen(lang: Lang) {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             if (tool == 1) {
                                 val threshold = 16.dp.toPx() / scale
+                                val before = snap()
+                                var erased = false
                                 fun eraseAt(pos: Offset) {
                                     val world = (pos - offset) / scale
                                     val cur = pages[pageIndex]
@@ -2150,7 +2266,7 @@ private fun NotesScreen(lang: Lang) {
                                     if (kept.size != cur.size) {
                                         pages[pageIndex] = kept
                                         selection = emptySet()
-                                        store.save(pages, pageIndex)
+                                        erased = true
                                     }
                                 }
                                 eraseAt(down.position)
@@ -2163,16 +2279,25 @@ private fun NotesScreen(lang: Lang) {
                                         ch.consume()
                                     }
                                 }
+                                if (erased) {
+                                    pushUndo(before)
+                                    store.save(pages, pageIndex)
+                                }
                             } else if (tool == 2) {
                                 val world0 = (down.position - offset) / scale
                                 val box = bboxOf(pages[pageIndex], selection)
                                 if (selection.isNotEmpty() && box != null && box.contains(world0)) {
+                                    val before = snap()
+                                    var moved = false
                                     var last = world0
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
-                                            store.save(pages, pageIndex)
+                                            if (moved) {
+                                                pushUndo(before)
+                                                store.save(pages, pageIndex)
+                                            }
                                             break
                                         }
                                         val ch = pressed[0]
@@ -2180,6 +2305,7 @@ private fun NotesScreen(lang: Lang) {
                                         val delta = nowWorld - last
                                         last = nowWorld
                                         if (delta != Offset.Zero) {
+                                            moved = true
                                             pages[pageIndex] = pages[pageIndex].mapIndexed { idx, st ->
                                                 if (idx in selection) st.copy(points = st.points.map { it + delta }) else st
                                             }
@@ -2221,9 +2347,11 @@ private fun NotesScreen(lang: Lang) {
                                     val pressed = event.changes.filter { it.pressed }
                                     if (pressed.isEmpty()) {
                                         if (drawing && current.isNotEmpty()) {
+                                            val before = snap()
                                             val stroke = InkStroke(current, palette[colorIndex], penWorld)
                                             val finalStroke = if (neaten) neatenStroke(stroke) else stroke
                                             pages[pageIndex] = pages[pageIndex] + finalStroke
+                                            pushUndo(before)
                                             store.save(pages, pageIndex)
                                         }
                                         current = emptyList()
@@ -2385,6 +2513,58 @@ private fun NotesScreen(lang: Lang) {
         )
         Spacer(Modifier.height(8.dp))
     }
+        if (toastMsg != null && toastAction != null) {
+            UndoToast(
+                message = toastMsg!!,
+                lang = lang,
+                onUndo = { toastAction?.invoke(); toastMsg = null; toastAction = null },
+                onDismiss = { toastMsg = null; toastAction = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+            )
+        }
+    }
+
+    pendingAction?.let { action ->
+        val title = when (action) {
+            "clear" -> tr(lang, "Clear this page?", "清空本页？")
+            "deletePage" -> tr(lang, "Delete this page?", "删除这一页？")
+            else -> tr(lang, "Delete selected strokes?", "删除所选笔画？")
+        }
+        val message = when (action) {
+            "clear" -> tr(lang, "All strokes on this page will be removed. You can undo within 10 seconds.", "本页所有笔迹将被清除，10 秒内可撤回。")
+            "deletePage" -> tr(lang, "This page and its strokes will be removed. You can undo within 10 seconds.", "这一页及其笔迹将被删除，10 秒内可撤回。")
+            else -> tr(lang, "The selected strokes will be removed. You can undo within 10 seconds.", "选中的笔画将被删除，10 秒内可撤回。")
+        }
+        DeleteConfirmDialog(
+            lang = lang,
+            title = title,
+            message = message,
+            onConfirm = {
+                when (action) {
+                    "clear" -> {
+                        val before = snap()
+                        pages[pageIndex] = emptyList()
+                        selection = emptySet()
+                        pushUndo(before)
+                        save()
+                        toastMsg = tr(lang, "Page cleared", "已清空本页")
+                        toastAction = { undoStep() }
+                    }
+                    "deletePage" -> {
+                        val before = snap()
+                        pages.removeAt(pageIndex)
+                        switchPage(pageIndex.coerceAtMost(pages.lastIndex))
+                        pushUndo(before)
+                        toastMsg = tr(lang, "Page deleted", "已删除该页")
+                        toastAction = { undoStep() }
+                    }
+                    else -> deleteSelection()
+                }
+                pendingAction = null
+            },
+            onDismiss = { pendingAction = null },
+        )
+    }
 
     if (showSticky) {
         AlertDialog(
@@ -2416,7 +2596,9 @@ private fun NotesScreen(lang: Lang) {
                         val h = canvasSize.height.toFloat()
                         val cx = ((w / 2f) - offset.x) / scale
                         val cy = ((h / 2f) - offset.y) / scale
+                        val before = snap()
                         notes.add(StickyNote(cx - 90f, cy - 24f, t))
+                        pushUndo(before)
                         store.saveNotes(notes)
                         stickyText = ""
                     }
@@ -2776,7 +2958,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.1" else "Lumen Calc · 2.3.068", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.2" else "Lumen Calc · 2.3.069", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2786,7 +2968,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.068 / AI 10.3.1
+            Lumen Calc 2.3.069 / AI 10.3.2
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

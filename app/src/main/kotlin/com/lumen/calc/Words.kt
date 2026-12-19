@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -506,6 +507,11 @@ internal fun WordsScreen(lang: Lang) {
                 onAddMany = { addMany(it) },
                 onUpdate = { updateWord(it) },
                 onDelete = { deleteWord(it) },
+                onRestore = { restored ->
+                    words.clear()
+                    words.addAll(restored)
+                    store.save(words)
+                },
             )
         }
     }
@@ -953,6 +959,7 @@ private fun ListPane(
     onAddMany: (List<Triple<String, String, String>>) -> Unit,
     onUpdate: (VocabWord) -> Unit,
     onDelete: (Long) -> Unit,
+    onRestore: (List<VocabWord>) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
@@ -965,6 +972,16 @@ private fun ListPane(
     var batchText by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<VocabWord?>(null) }
+    var pendingDelete by remember { mutableStateOf<VocabWord?>(null) }
+    var undoWords by remember { mutableStateOf<List<VocabWord>?>(null) }
+    var undoMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoMsg) {
+        if (undoMsg != null) {
+            delay(10_000)
+            undoMsg = null
+            undoWords = null
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) {
@@ -1016,6 +1033,7 @@ private fun ListPane(
         it.word.contains(search, ignoreCase = true) || it.meaning.contains(search, ignoreCase = true) || it.tag.contains(search, ignoreCase = true)
     }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1177,11 +1195,40 @@ private fun ListPane(
                         color = cs.primary,
                     )
                 }
-                TextButton(onClick = { onDelete(w.id) }) {
+                TextButton(onClick = { pendingDelete = w }) {
                     Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
                 }
             }
         }
+    }
+        if (undoWords != null && undoMsg != null) {
+            UndoToast(
+                message = undoMsg!!,
+                lang = lang,
+                onUndo = {
+                    undoWords?.let { onRestore(it) }
+                    undoMsg = null
+                    undoWords = null
+                },
+                onDismiss = { undoMsg = null; undoWords = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            )
+        }
+    }
+
+    pendingDelete?.let { w ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this word?", "删除这个单词？"),
+            message = tr(lang, "“${w.word}” will be removed from your vocabulary. You can undo within 10 seconds.", "“${w.word}” 将从单词本中删除，10 秒内可撤回。"),
+            onConfirm = {
+                undoWords = VocabStore(context).load()
+                onDelete(w.id)
+                undoMsg = tr(lang, "Word deleted", "已删除单词")
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null },
+        )
     }
 
     editing?.let { e ->

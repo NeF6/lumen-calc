@@ -1669,34 +1669,26 @@ private fun AiGraphCard(graphs: List<String>, lang: Lang, onOpenGraph: (List<Str
             drawLine(cs.outlineVariant, Offset(0f, cy), Offset(w, cy), 1.5f)
             drawLine(cs.outlineVariant, Offset(cx, 0f), Offset(cx, h), 1.5f)
             graphs.forEachIndexed { gi, expression ->
-                val path = Path()
-                var started = false
-                var px = 0f
-                while (px <= w) {
-                    val wx = (px - cx) / sx
-                    val y = evalFunction(expression, wx.toDouble())
-                    if (y == null || y.isNaN() || y.isInfinite()) {
-                        started = false
-                    } else {
-                        val py = cy - (y * sy).toFloat()
-                        if (py > -h && py < h * 2) {
-                            if (!started) {
-                                path.moveTo(px, py)
-                                started = true
-                            } else {
-                                path.lineTo(px, py)
-                            }
-                        } else {
-                            started = false
-                        }
-                    }
-                    px += 2f
-                }
-                drawPath(
-                    path,
-                    color = colors[gi % colors.size],
-                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                val color = colors[gi % colors.size]
+                val segments = curveSegments(
+                    expression,
+                    ((0f - cx) / sx).toDouble(),
+                    ((w - cx) / sx).toDouble(),
+                    (1f / sx).toDouble(),
                 )
+                segments.forEach { seg ->
+                    if (seg.size == 1) {
+                        drawCircle(color, 1.4.dp.toPx(), Offset((cx + seg[0].first * sx).toFloat(), (cy - seg[0].second * sy).toFloat()))
+                    } else if (seg.size > 1) {
+                        val path = Path()
+                        seg.forEachIndexed { i, p ->
+                            val px = (cx + p.first * sx).toFloat()
+                            val py = (cy - p.second * sy).toFloat()
+                            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                        }
+                        drawPath(path, color = color, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

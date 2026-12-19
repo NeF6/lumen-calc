@@ -415,6 +415,82 @@ fun evalFunction(exprRaw: String, x: Double): Double? {
     return runCatching { CalcEngine.evaluate(withX, degrees = true) }.getOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() }
 }
 
+
+/**
+ * Sample a curve with bisection at domain boundaries / invalid points, so that
+ * curves with sqrt / log domains end exactly at the boundary and do not jitter
+ * or leave gaps while panning/zooming.
+ */
+fun curveSegments(
+    expr: String,
+    xFrom: Double,
+    xTo: Double,
+    step: Double,
+    maxJump: Double = 1e5,
+): List<List<Pair<Double, Double>>> {
+    if (xTo <= xFrom || step <= 0.0) return emptyList()
+    val segments = mutableListOf<List<Pair<Double, Double>>>()
+    var current = mutableListOf<Pair<Double, Double>>()
+    fun valid(v: Double?): Boolean = v != null && !v.isNaN() && !v.isInfinite()
+    var prevX = xFrom
+    var prevY = evalFunction(expr, prevX)
+    var x = xFrom + step
+    while (x <= xTo + step * 0.001) {
+        val y = evalFunction(expr, x)
+        val pv = valid(prevY)
+        val v = valid(y)
+        if (pv && v) {
+            val yy = y!!
+            if (kotlin.math.abs(yy - prevY!!) > maxJump) {
+                if (current.isNotEmpty()) {
+                    segments.add(current)
+                    current = mutableListOf()
+                }
+                current.add(x to yy)
+            } else {
+                if (current.isEmpty()) current.add(prevX to prevY!!)
+                current.add(x to yy)
+            }
+        } else if (pv && !v) {
+            var lo = prevX
+            var hi = x
+            var bestY = prevY!!
+            repeat(14) {
+                val mid = (lo + hi) / 2
+                val my = evalFunction(expr, mid)
+                if (valid(my)) {
+                    lo = mid
+                    bestY = my!!
+                } else hi = mid
+            }
+            if (current.isEmpty()) current.add(prevX to prevY)
+            current.add(lo to bestY)
+            segments.add(current)
+            current = mutableListOf()
+        } else if (!pv && v) {
+            var lo = prevX
+            var hi = x
+            var bestX = x
+            var bestY = y!!
+            repeat(14) {
+                val mid = (lo + hi) / 2
+                val my = evalFunction(expr, mid)
+                if (valid(my)) {
+                    hi = mid
+                    bestX = mid
+                    bestY = my!!
+                } else lo = mid
+            }
+            current = mutableListOf(bestX to bestY, x to y!!)
+        }
+        prevX = x
+        prevY = y
+        x += step
+    }
+    if (current.isNotEmpty()) segments.add(current)
+    return segments
+}
+
 fun rationalApprox(x: Double, maxDen: Int): Pair<Int, Int>? {
     if (x.isNaN() || x.isInfinite()) return null
     var sign = 1
