@@ -120,6 +120,10 @@ fun LumenTheme(
     darkTheme: Boolean,
     fontFamily: FontFamily,
     palette: AppPalette = AppPalette.EMERALD,
+    fontWeight: Int = 400,
+    weighted: Boolean = false,
+    weightMin: Int = 400,
+    weightMax: Int = 400,
     content: @Composable () -> Unit,
 ) {
     val accent = accentOf(palette)
@@ -139,22 +143,28 @@ fun LumenTheme(
         onPrimaryContainer = accent.lightOnContainer,
     )
     val base = Typography()
+    // When the chosen typeface has real weights, the user's slider sets the body weight and
+    // the Material hierarchy keeps a relative +100 (medium) / -100 (light) offset within the
+    // font's supported range. Single-weight fonts keep the original Material weights.
+    val fwNormal = if (weighted) FontWeight(fontWeight.coerceIn(weightMin, weightMax)) else FontWeight.Normal
+    val fwLight = if (weighted) FontWeight((fontWeight - 100).coerceIn(weightMin, weightMax)) else FontWeight.Light
+    val fwMedium = if (weighted) FontWeight((fontWeight + 100).coerceIn(weightMin, weightMax)) else FontWeight.Medium
     val typography = Typography(
-        displayLarge = base.displayLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 52.sp, lineHeight = 56.sp, letterSpacing = (-1.2).sp),
-        displayMedium = base.displayMedium.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 42.sp, lineHeight = 46.sp),
-        displaySmall = base.displaySmall.copy(fontFamily = fontFamily, fontWeight = FontWeight.Light, fontSize = 34.sp, lineHeight = 38.sp),
-        headlineLarge = base.headlineLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 30.sp, lineHeight = 34.sp),
-        headlineMedium = base.headlineMedium.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 25.sp, lineHeight = 30.sp),
-        headlineSmall = base.headlineSmall.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 22.sp, lineHeight = 27.sp),
-        titleLarge = base.titleLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 20.sp, lineHeight = 26.sp),
-        titleMedium = base.titleMedium.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp),
-        titleSmall = base.titleSmall.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-        bodyLarge = base.bodyLarge.copy(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 24.sp),
-        bodyMedium = base.bodyMedium.copy(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 21.sp),
-        bodySmall = base.bodySmall.copy(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 17.sp),
-        labelLarge = base.labelLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-        labelMedium = base.labelMedium.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-        labelSmall = base.labelSmall.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
+        displayLarge = base.displayLarge.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 52.sp, lineHeight = 56.sp, letterSpacing = (-1.2).sp),
+        displayMedium = base.displayMedium.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 42.sp, lineHeight = 46.sp),
+        displaySmall = base.displaySmall.copy(fontFamily = fontFamily, fontWeight = fwLight, fontSize = 34.sp, lineHeight = 38.sp),
+        headlineLarge = base.headlineLarge.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 30.sp, lineHeight = 34.sp),
+        headlineMedium = base.headlineMedium.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 25.sp, lineHeight = 30.sp),
+        headlineSmall = base.headlineSmall.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 22.sp, lineHeight = 27.sp),
+        titleLarge = base.titleLarge.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 20.sp, lineHeight = 26.sp),
+        titleMedium = base.titleMedium.copy(fontFamily = fontFamily, fontWeight = fwMedium, fontSize = 16.sp, lineHeight = 22.sp),
+        titleSmall = base.titleSmall.copy(fontFamily = fontFamily, fontWeight = fwMedium, fontSize = 14.sp, lineHeight = 20.sp),
+        bodyLarge = base.bodyLarge.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 16.sp, lineHeight = 24.sp),
+        bodyMedium = base.bodyMedium.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 14.sp, lineHeight = 21.sp),
+        bodySmall = base.bodySmall.copy(fontFamily = fontFamily, fontWeight = fwNormal, fontSize = 12.sp, lineHeight = 17.sp),
+        labelLarge = base.labelLarge.copy(fontFamily = fontFamily, fontWeight = fwMedium, fontSize = 14.sp, lineHeight = 20.sp),
+        labelMedium = base.labelMedium.copy(fontFamily = fontFamily, fontWeight = fwMedium, fontSize = 12.sp, lineHeight = 16.sp),
+        labelSmall = base.labelSmall.copy(fontFamily = fontFamily, fontWeight = fwMedium, fontSize = 11.sp, lineHeight = 14.sp),
     )
     val tokens = LocalStyleTokens.current
     MaterialTheme(

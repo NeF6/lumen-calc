@@ -15,7 +15,7 @@ A calm, offline calculator with formula presets, a handwriting scratchpad and a 
 - **预设与工具**：25 个几何 / 实用公式（圆、圆柱、球、圆锥、长方体、勾股、扇形、折扣、单利、BMI、小费分账、单价……），π 精度 8 档可选；单位换算（长度 / 面积 / 体积 / 质量 / 温度 / 数据大小）；文本计算器；函数图像；程序员模式（进制 / 位运算）
 - **草稿纸 / 白板**：单指书写、双指缩放平移、多页与无限画布、橡皮擦、笔粗、图形自动摆正、框选移动 / 复制 / 删除、场景书签、便利贴、OCR 识字、PNG / PDF 导出
 - **背单词**：自建词库、间隔重复（Again / Hard / Good / Easy）、填空卡、例句、TTS 发音、跟读练习、选择 / 拼写 / 听音三种测验、分组 / 收藏 / 错词、每日目标 / 连续打卡 / XP 成就、Anki `.apkg` 与 CSV 导入导出、桌面小组件
-- **个性化**：圆润 / 方正两种 UI 风格、5 套配色（含 Material You 跟随壁纸）、3 档字号、深 / 浅 / 跟随系统主题、20 款可切换字体（含像素字与中文像素字）
+- **个性化**：圆润 / 方正两种 UI 风格、5 套配色（含 Material You 跟随壁纸）、3 档字号、深 / 浅 / 跟随系统主题、25 款可切换字体（含像素字与中文像素字），带粗细的字体可用滑条调字重
 - **系统整合**：桌面快捷方式、快捷设置磁贴、每日提醒、桌面小组件、JSON 备份 / 恢复、横屏 / 平板双栏
 
 > 应用**不申请网络权限**，所有数据保存在本机。OCR / 朗读 / 跟读使用系统或内置的离线能力。
@@ -60,7 +60,7 @@ cd lumen-calc
 app/src/main/kotlin/com/lumen/calc/
   MainActivity.kt   入口，启用 edge-to-edge，读取快捷方式参数
   Theme.kt          配色（5 套）、字号、圆润 / 方正形状令牌、字体
-  Fonts.kt          20 款字体的资源映射与 FontFamily 缓存
+  Fonts.kt          25 款字体的资源映射与 FontFamily 缓存
   Calc.kt           表达式解析、公式预设、单位换算、文本计算、函数求值
   App.kt            引导、主界面（悬浮底栏 / 双栏）、计算器、预设、草稿纸、设置
   Words.kt          背单词（SM-2、卡片 / 测验 / 词库、CSV / Anki 导入、TTS、跟读）
@@ -70,14 +70,14 @@ app/src/main/kotlin/com/lumen/calc/
   Backup.kt         JSON 备份 / 恢复
   Tile.kt           快捷设置磁贴
   Words.kt / ...
-app/src/main/res/font/    打包的 20 款字体
+app/src/main/res/font/    打包的 25 款字体
 docs/                     功能表、宣传页、开发说明
 licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 ```
 
 ## 🔤 字体与第三方许可
 
-随应用打包的 20 款开源字体（Abel、Kelly Slab、Stalinist One、Nova Mono、Rationale、Kode Mono、Poiret One、Wire One、Turret Road、Josefin Sans、Jost、League Spartan、Dosis、Italiana、Z Labs Pixel 12px、Z Labs RoundPix 16px / 12px、Terrarum Sans Bitmap、Mno16、Micro 5）遵循各自原始许可，许可证全文见 [licenses/fonts/](licenses/fonts/)。
+随应用打包的 25 款开源字体（Abel、Kelly Slab、Stalinist One、Nova Mono、Rationale、Kode Mono、Poiret One、Wire One、Turret Road、Josefin Sans、Jost、League Spartan、Dosis、Italiana、F1.8、F5.6、FA-1、Hooskai Chamfered Square、Source Code Pro、Z Labs Pixel 12px、Z Labs RoundPix 16px / 12px、Terrarum Sans Bitmap、Mno16、Micro 5）遵循各自原始许可，许可证全文见 [licenses/fonts/](licenses/fonts/)。
 
 其他第三方组件（Jetpack Compose、ML Kit 等）说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
@@ -88,3 +88,11 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 ## 🤝 参与
 
 欢迎 Issue 和 PR：可以提交 bug、新的公式预设、单位类别、语言翻译或 UI 细节改进。请保持代码风格与现有 Compose 设计令牌一致；提交前至少保证 `./gradlew :app:assembleDebug` 通过。
+
+
+## v2.1 字体更新
+
+- 新增 5 款字体：F1.8、F5.6、FA-1（Sora Sagano）、Hooskai Chamfered Square（可变字重 100–900）、Source Code Pro（7 个静态字重）。
+- 原有可变字重字体 Josefin Sans / Jost / League Spartan / Dosis 也支持粗细滑条；Kode Mono、Turret Road 扩展为多字重静态家族。
+- 设置 → 字体：当前字体支持粗细时显示字重滑条，每个字体独立记忆所选字重；字体选择页显示“粗细 100–900”之类标签。
+- 字体总数 25 款；许可文件在 `licenses/fonts/`。

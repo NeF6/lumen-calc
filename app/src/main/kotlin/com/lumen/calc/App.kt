@@ -112,6 +112,11 @@ private class Prefs(context: Context) {
         get() = sp.getString("font", "system") ?: "system"
         set(value) = sp.edit().putString("font", value).apply()
 
+    fun fontWeightFor(id: String): Int = sp.getInt("fontWeight_$id", 400)
+    fun setFontWeight(id: String, weight: Int) {
+        sp.edit().putInt("fontWeight_$id", weight).apply()
+    }
+
     var themeMode: ThemeMode
         get() = runCatching { ThemeMode.valueOf(sp.getString("theme", "SYSTEM") ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM)
         set(value) = sp.edit().putString("theme", value.name).apply()
@@ -155,6 +160,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
     val prefs = remember { Prefs(context) }
     var lang by remember { mutableStateOf(prefs.lang) }
     var fontId by remember { mutableStateOf(prefs.fontId) }
+    var fontWeight by remember(fontId) { mutableStateOf(prefs.fontWeightFor(fontId)) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var uiStyle by remember { mutableStateOf(prefs.uiStyle) }
     var piDigits by remember { mutableStateOf(prefs.piDigits) }
@@ -170,7 +176,9 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
         ThemeMode.DARK -> true
     }
     val fontChoice = FONT_CHOICES.firstOrNull { it.id == fontId } ?: FONT_CHOICES.first()
-    val family = fontFamilyOf(fontChoice)
+    val weightOptions = fontChoice.weightOptions
+    val currentWeight = fontChoice.effectiveWeight(fontWeight)
+    val family = fontFamilyOf(fontChoice, currentWeight)
     val tokens = if (uiStyle == UiStyle.SHARP) SharpTokens else RoundedTokens
     val baseDensity = LocalDensity.current
 
@@ -179,7 +187,15 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
         LocalUiStyle provides uiStyle,
         LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale),
     ) {
-        LumenTheme(darkTheme = dark, fontFamily = family, palette = palette) {
+        LumenTheme(
+            darkTheme = dark,
+            fontFamily = family,
+            palette = palette,
+            fontWeight = currentWeight,
+            weighted = fontChoice.hasWeights,
+            weightMin = weightOptions.first(),
+            weightMax = weightOptions.last(),
+        ) {
             val view = LocalView.current
             SideEffect {
                 if (!view.isInEditMode) {
@@ -227,6 +243,8 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
                             themeMode = themeMode,
                             onLangChange = { lang = it; prefs.lang = it },
                             onFontChange = { fontId = it; prefs.fontId = it },
+                            fontWeight = currentWeight,
+                            onFontWeightChange = { fontWeight = it; prefs.setFontWeight(fontId, it) },
                             onThemeChange = { themeMode = it; prefs.themeMode = it },
                             onStyleChange = { uiStyle = it; prefs.uiStyle = it },
                             palette = palette,
@@ -566,6 +584,8 @@ private fun MainScreen(
     themeMode: ThemeMode,
     onLangChange: (Lang) -> Unit,
     onFontChange: (String) -> Unit,
+    fontWeight: Int,
+    onFontWeightChange: (Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onStyleChange: (UiStyle) -> Unit,
     palette: AppPalette,
@@ -633,6 +653,8 @@ private fun MainScreen(
                     palette = palette,
                     onLangChange = onLangChange,
                     onFontChange = onFontChange,
+                    fontWeight = fontWeight,
+                    onFontWeightChange = onFontWeightChange,
                     onThemeChange = onThemeChange,
                     onStyleChange = onStyleChange,
                     onPaletteChange = onPaletteChange,
@@ -2255,6 +2277,8 @@ private fun SettingsScreen(
     palette: AppPalette,
     onLangChange: (Lang) -> Unit,
     onFontChange: (String) -> Unit,
+    fontWeight: Int,
+    onFontWeightChange: (Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onStyleChange: (UiStyle) -> Unit,
     onPaletteChange: (AppPalette) -> Unit,
@@ -2388,9 +2412,41 @@ private fun SettingsScreen(
             Column(Modifier.weight(1f)) {
                 Text(tr(lang, "Current typeface", "当前字体"), style = MaterialTheme.typography.bodySmall, color = onSurfaceVariantColor(cs))
                 Spacer(Modifier.height(2.dp))
-                Text(currentFont.name, style = MaterialTheme.typography.titleMedium, fontFamily = fontFamilyOf(currentFont))
+                Text(currentFont.name, style = MaterialTheme.typography.titleMedium, fontFamily = fontFamilyOf(currentFont, fontWeight))
             }
             Text(tr(lang, "Change", "更换"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+        }
+        if (currentFont.hasWeights) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(lang, "Weight", "粗细"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                Text("$fontWeight", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+            }
+            val options = currentFont.weightOptions
+            val idx = options.indexOf(currentFont.effectiveWeight(fontWeight)).coerceAtLeast(0)
+            Slider(
+                value = idx.toFloat(),
+                onValueChange = { v ->
+                    val i = v.roundToInt().coerceIn(0, options.size - 1)
+                    onFontWeightChange(options[i])
+                },
+                valueRange = 0f..(options.size - 1).toFloat(),
+                steps = (options.size - 2).coerceAtLeast(0),
+                colors = SliderDefaults.colors(
+                    thumbColor = cs.primary,
+                    activeTrackColor = cs.primary,
+                    inactiveTrackColor = cs.surfaceVariant,
+                    activeTickColor = cs.onPrimary,
+                    inactiveTickColor = cs.onSurfaceVariant,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth()) {
+                Text(tr(lang, "Thin", "细"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                Text(tr(lang, "Bold", "粗"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
         }
 
         SectionLabel(tr(lang, "Feedback", "反馈"))
@@ -2457,17 +2513,17 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text("Lumen Calc · 2.0", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("Lumen Calc · 2.1", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
     if (showFonts) {
-        FontPickerSheet(lang, currentFont, onSelect = { onFontChange(it); showFonts = false }, onDismiss = { showFonts = false })
+        FontPickerSheet(lang, currentFont, fontWeight, onSelect = { onFontChange(it); showFonts = false }, onDismiss = { showFonts = false })
     }
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.0
+            Lumen Calc 2.1
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
@@ -2491,6 +2547,9 @@ private fun SettingsScreen(
             • Terrarum Sans Bitmap — MIT / OFL 1.1
             • Mno16 — CC0 1.0
             • Micro 5 — SIL Open Font License 1.1
+            • F1.8, F5.6, FA-1 — © Sora Sagano (dotcolon.net)
+            • Hooskai Chamfered Square — Fonttier / 胡斯凯 (hooskai.top)
+            • Source Code Pro — SIL Open Font License 1.1 (Adobe)
 
             The word scheduler is inspired by Anki-style spaced repetition (SM-2).
         """.trimIndent()
@@ -2514,7 +2573,7 @@ private fun onSurfaceVariantColor(cs: ColorScheme): Color = cs.onSurfaceVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FontPickerSheet(lang: Lang, current: FontChoice, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
+private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2529,7 +2588,7 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, onSelect: (String) 
             Text(tr(lang, "Typeface", "字体"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(2.dp))
             Text(
-                tr(lang, "Every downloaded font is here. Tap to apply.", "这里有你下载的全部字体，点按即可应用。"),
+                tr(lang, "Every font is here. Fonts with weights get a weight slider in Settings.", "这里有你下载的全部字体；带粗细的字体可在设置里拖动滑条。"),
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )
@@ -2543,7 +2602,7 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, onSelect: (String) 
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
         ) {
             items(FONT_CHOICES, key = { it.id }) { choice ->
-                val fam = fontFamilyOf(choice)
+                val fam = fontFamilyOf(choice, choice.effectiveWeight(weight))
                 val active = choice.id == current.id
                 val itemShape = RoundedCornerShape(tokens.card)
                 Row(
@@ -2567,6 +2626,7 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, onSelect: (String) 
                             overflow = TextOverflow.Ellipsis,
                         )
                         val tags = buildList {
+                            if (choice.hasWeights) add(tr(lang, "Weights ${choice.weightOptions.first()}–${choice.weightOptions.last()}", "粗细 ${choice.weightOptions.first()}–${choice.weightOptions.last()}"))
                             if (choice.pixel) add(tr(lang, "Pixel", "像素"))
                             if (choice.supportsChinese) add(tr(lang, "Chinese", "中文"))
                         }.joinToString(" · ")

@@ -15,7 +15,7 @@ Lumen Calc uses the following third-party software and fonts.
 
 ## Bundled fonts
 
-The 20 bundled typefaces are distributed under their original open-source licenses. Full license texts are in [`licenses/fonts/`](licenses/fonts/).
+The 25 bundled typefaces are distributed under their original open-source licenses. Full license texts are in [`licenses/fonts/`](licenses/fonts/).
 
 | App asset | Font | License |
 |---|---|---|
@@ -24,10 +24,10 @@ The 20 bundled typefaces are distributed under their original open-source licens
 | `stalinist_one.ttf` | Stalinist One | SIL Open Font License 1.1 |
 | `nova_mono.ttf` | Nova Mono | SIL Open Font License 1.1 |
 | `rationale.ttf` | Rationale | SIL Open Font License 1.1 |
-| `kode_mono.ttf` | Kode Mono | SIL Open Font License 1.1 |
+| `kode_mono_*.ttf` | Kode Mono (4 weights: 400–700) | SIL Open Font License 1.1 |
 | `poiret_one.ttf` | Poiret One | SIL Open Font License 1.1 |
 | `wire_one.ttf` | Wire One | SIL Open Font License 1.1 |
-| `turret_road.ttf` | Turret Road | SIL Open Font License 1.1 |
+| `turret_road_*.ttf` | Turret Road (6 weights: 200–800) | SIL Open Font License 1.1 |
 | `josefin_sans.ttf` | Josefin Sans | SIL Open Font License 1.1 |
 | `jost.ttf` | Jost | SIL Open Font License 1.1 |
 | `league_spartan.ttf` | League Spartan | SIL Open Font License 1.1 |
@@ -39,6 +39,9 @@ The 20 bundled typefaces are distributed under their original open-source licens
 | `terrarum_sans_bitmap.otf` | Terrarum Sans Bitmap | MIT / SIL Open Font License 1.1 (see license file; CJK glyphs derived from WenQuanYi Bitmap Song, GPLv2) |
 | `mno16.ttf` | Mno16 | CC0 1.0 |
 | `micro5.ttf` | Micro 5 (Soft Type Collection: Micro) | SIL Open Font License 1.1 |
+| `f18.otf`, `f56.otf`, `fa1.otf` | F1.8 / F5.6 / FA-1 | SIL Open Font License 1.1 (Sora Sagano, dotcolon.net) |
+| `hooskai_chamfered_square.ttf` | Hooskai Chamfered Square (variable 100–900) | SIL Open Font License 1.1 (© 2023 胡斯凯 / Hooskai) |
+| `scp_*.otf` | Source Code Pro (7 weights: 200–900) | SIL Open Font License 1.1 (Adobe, Reserved Font Name "Source") |
 
 Font designs remain the property of their respective authors. Reserved Font Names and other conditions apply as written in each license file.
 
