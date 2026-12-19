@@ -2497,7 +2497,7 @@ private fun aiToolsJson(enabled: Set<String>): JSONArray {
         """{"type":"function","function":{"name":"update_vocabulary_word","description":"Update an existing vocabulary word's meaning, part of speech or example/memory tip. Find the word by word (and optional tag).","parameters":{"type":"object","properties":{"word":{"type":"string"},"tag":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"example":{"type":"string"}},"required":["word"]}}}"""
     )
     defs["get_vocabulary"] = JSONObject(
-        """{"type":"function","function":{"name":"get_vocabulary","description":"Read vocabulary words from the app. filter: all | due | wrong | flagged | new; optional tag (unit); optional limit (default 60).","parameters":{"type":"object","properties":{"filter":{"type":"string"},"tag":{"type":"string"},"limit":{"type":"integer"}}}}"""
+        """{"type":"function","function":{"name":"get_vocabulary","description":"Read vocabulary words from the app. filter: all | due | wrong | flagged | new; optional tag (unit); optional limit (default 60).","parameters":{"type":"object","properties":{"filter":{"type":"string"},"tag":{"type":"string"},"limit":{"type":"integer"}}}}}"""
     )
     defs["get_todos"] = JSONObject(
         """{"type":"function","function":{"name":"get_todos","description":"Read the app's to-do list.","parameters":{"type":"object","properties":{}}}}"""

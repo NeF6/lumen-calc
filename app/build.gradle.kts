@@ -32,8 +32,8 @@ android {
     create("ai") {
       dimension = "edition"
       applicationIdSuffix = ".ai"
-      versionCode = 10300
-      versionName = "10.3.0"
+      versionCode = 10301
+      versionName = "10.3.1"
     }
   }
   compileOptions {
