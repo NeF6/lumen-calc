@@ -1,7 +1,15 @@
 package com.lumen.calc
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,10 +17,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -42,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,12 +66,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.zip.ZipInputStream
+import kotlin.math.max
 
-internal data class AiMessage(val role: String, val content: String)
+internal data class AiMessage(val role: String, val content: String, val display: String? = null)
+
+private data class AiAttachment(
+    val name: String,
+    val mime: String,
+    val size: Long,
+    /** 0 = image (vision), 1 = text file */
+    val kind: Int,
+    val text: String? = null,
+    val imageDataUrl: String? = null,
+)
 
 private const val DEFAULT_AI_BASE = "https://api.deepseek.com/v1"
 private const val DEFAULT_AI_MODEL = "deepseek-chat"
@@ -101,7 +126,8 @@ internal class AiStore(context: Context) {
         val arr = JSONArray(sp.getString("messages", "[]") ?: "[]")
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            AiMessage(o.optString("role", "user"), o.optString("content", ""))
+            val display = o.optString("display", "").ifBlank { null }
+            AiMessage(o.optString("role", "user"), o.optString("content", ""), display)
         }.filter { it.content.isNotBlank() }
     }.getOrDefault(emptyList())
 
@@ -109,7 +135,9 @@ internal class AiStore(context: Context) {
         runCatching {
             val arr = JSONArray()
             list.filter { it.content.isNotBlank() }.forEach { m ->
-                arr.put(JSONObject().put("role", m.role).put("content", m.content))
+                val o = JSONObject().put("role", m.role).put("content", m.content)
+                if (m.display != null) o.put("display", m.display)
+                arr.put(o)
             }
             sp.edit().putString("messages", arr.toString()).apply()
         }
@@ -121,6 +149,7 @@ internal fun AiChatScreen(lang: Lang) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val store = remember { AiStore(context) }
     val messages = remember { mutableStateListOf<AiMessage>().apply { addAll(store.loadMessages()) } }
     var input by remember { mutableStateOf("") }
@@ -129,6 +158,8 @@ internal fun AiChatScreen(lang: Lang) {
     var showSettings by remember { mutableStateOf(false) }
     var configVersion by remember { mutableIntStateOf(0) }
     var currentJob by remember { mutableStateOf<Job?>(null) }
+    var pendingAttachment by remember { mutableStateOf<AiAttachment?>(null) }
+    var preparingAttachment by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -137,6 +168,37 @@ internal fun AiChatScreen(lang: Lang) {
     val hostLabel = runCatching {
         cfg.first.substringAfter("://").substringBefore("/")
     }.getOrDefault(cfg.first)
+
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && messages.isNotEmpty()) {
+            runCatching { listState.scrollToItem(messages.lastIndex) }
+        }
+    }
+
+    fun attachFrom(uri: Uri, preferImage: Boolean) {
+        preparingAttachment = true
+        error = null
+        scope.launch {
+            val att = withContext(Dispatchers.IO) { prepareAiAttachment(context, uri, preferImage) }
+            pendingAttachment = att
+            preparingAttachment = false
+            if (att == null) {
+                error = tr(
+                    lang,
+                    "Could not read that file. Images and text-like files (txt, md, csv, json, code, docx) are supported.",
+                    "无法读取该文件。目前支持图片和文本类文件（txt / md / csv / json / 代码 / docx）。",
+                )
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) attachFrom(uri, preferImage = true)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) attachFrom(uri, preferImage = false)
+    }
 
     DisposableEffect(Unit) {
         onDispose { currentJob?.cancel() }
@@ -149,7 +211,8 @@ internal fun AiChatScreen(lang: Lang) {
 
     fun send(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || streaming) return
+        val att = pendingAttachment
+        if ((trimmed.isEmpty() && att == null) || streaming || preparingAttachment) return
         val base = store.baseUrl.trim()
         val key = store.apiKey.trim()
         val model = store.model.trim()
@@ -164,13 +227,31 @@ internal fun AiChatScreen(lang: Lang) {
             showSettings = true
             return
         }
+        val userText = when {
+            trimmed.isNotEmpty() -> trimmed
+            att == null -> return
+            att.kind == 0 -> tr(lang, "Describe this image.", "请描述这张图片。")
+            else -> tr(lang, "Summarise this file.", "请总结这个文件。")
+        }
+        val display = when {
+            att == null -> userText
+            att.kind == 0 -> "📷 ${att.name}\n$userText"
+            else -> "📎 ${att.name}\n$userText"
+        }
+        val apiContent = when {
+            att == null -> userText
+            att.kind == 0 -> display
+            else -> "$userText\n\n[File: ${att.name}]\n${att.text.orEmpty()}"
+        }
+        val imageDataUrl = if (att != null && att.kind == 0) att.imageDataUrl else null
         input = ""
+        pendingAttachment = null
         error = null
-        messages.add(AiMessage("user", trimmed))
+        messages.add(AiMessage("user", apiContent, display))
         val assistantIndex = messages.size
         messages.add(AiMessage("assistant", ""))
         store.saveMessages(messages)
-        val payload = buildAiPayload(model, sys, messages.subList(0, assistantIndex).toList())
+        val payload = buildAiPayload(model, sys, messages.subList(0, assistantIndex).toList(), imageDataUrl)
         streaming = true
         currentJob = scope.launch {
             val channel = Channel<String>(Channel.UNLIMITED)
@@ -216,6 +297,7 @@ internal fun AiChatScreen(lang: Lang) {
     Column(
         Modifier
             .fillMaxSize()
+            .imePadding()
             .padding(horizontal = 20.dp),
     ) {
         Spacer(Modifier.height(16.dp))
@@ -240,6 +322,7 @@ internal fun AiChatScreen(lang: Lang) {
                 messages.clear()
                 store.saveMessages(emptyList())
                 error = null
+                pendingAttachment = null
             }) { Text(tr(lang, "New", "新对话")) }
         }
 
@@ -275,7 +358,7 @@ internal fun AiChatScreen(lang: Lang) {
                 Text(tr(lang, "Ask anything", "问点什么"), style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    tr(lang, "Calculations, formulas, study plans or word examples — the assistant can help.", "计算、公式、学习计划或单词例句，都可以问它。"),
+                    tr(lang, "Calculations, formulas, study plans, images or files — the assistant can help.", "计算、公式、学习计划、图片或文件，都可以问它。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -313,6 +396,66 @@ internal fun AiChatScreen(lang: Lang) {
             )
         }
 
+        if (preparingAttachment || pendingAttachment != null) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (preparingAttachment) {
+                    Text(
+                        tr(lang, "Reading attachment…", "正在读取附件…"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                } else {
+                    val att = pendingAttachment
+                    if (att != null) {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(tokens.small))
+                                .background(cs.secondaryContainer)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                (if (att.kind == 0) "📷 " else "📎 ") + att.name + " · " + formatSize(att.size),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "×",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.clickable { pendingAttachment = null },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmallChip(tr(lang, "＋ Image", "＋ 图片")) {
+                runCatching { imagePicker.launch("image/*") }.onFailure {
+                    error = tr(lang, "Cannot open the image picker", "无法打开图片选择器")
+                }
+            }
+            SmallChip(tr(lang, "＋ File", "＋ 文件")) {
+                runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure {
+                    error = tr(lang, "Cannot open the file picker", "无法打开文件选择器")
+                }
+            }
+        }
+
         Row(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -321,7 +464,7 @@ internal fun AiChatScreen(lang: Lang) {
                 value = input,
                 onValueChange = { input = it },
                 placeholder = { Text(tr(lang, "Message the assistant…", "给 AI 发消息…")) },
-                maxLines = 4,
+                maxLines = 5,
                 shape = RoundedCornerShape(tokens.field),
                 modifier = Modifier.weight(1f),
             )
@@ -334,7 +477,7 @@ internal fun AiChatScreen(lang: Lang) {
             } else {
                 Button(
                     onClick = { send(input) },
-                    enabled = input.isNotBlank(),
+                    enabled = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment,
                     shape = RoundedCornerShape(tokens.button),
                 ) { Text(tr(lang, "Send", "发送")) }
             }
@@ -358,6 +501,7 @@ internal fun AiChatScreen(lang: Lang) {
 private fun AiBubble(msg: AiMessage, showCursor: Boolean) {
     val cs = MaterialTheme.colorScheme
     val isUser = msg.role == "user"
+    val shown = msg.display ?: msg.content
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -370,7 +514,7 @@ private fun AiBubble(msg: AiMessage, showCursor: Boolean) {
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(
-                if (msg.content.isEmpty() && showCursor) "…" else msg.content,
+                if (shown.isEmpty() && showCursor) "…" else shown,
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
             )
@@ -456,6 +600,12 @@ private fun AiSettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    tr(lang, "Attachments: images are sent as vision input (the model must support images); text files and .docx are extracted as text.", "附件：图片会以 vision 输入发送（需模型支持图片）；文本文件和 .docx 会提取文字后发送。"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
             }
         },
         confirmButton = {
@@ -473,14 +623,149 @@ private fun AiSettingsDialog(
     )
 }
 
-private fun buildAiPayload(model: String, systemPrompt: String, history: List<AiMessage>): JSONObject {
+private fun formatSize(size: Long): String = when {
+    size < 0L -> ""
+    size < 1024L -> "$size B"
+    size < 1024L * 1024L -> "%.1f KB".format(size / 1024.0)
+    else -> "%.1f MB".format(size / (1024.0 * 1024.0))
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val v = c.getString(0)
+                if (!v.isNullOrBlank()) return v
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file"
+}
+
+private fun querySize(context: Context, uri: Uri): Long = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+    } ?: -1L
+}.getOrDefault(-1L)
+
+private fun readUpTo(stream: java.io.InputStream, limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var total = 0
+    while (total < limit) {
+        val n = stream.read(buf, 0, minOf(buf.size, limit - total))
+        if (n <= 0) break
+        out.write(buf, 0, n)
+        total += n
+    }
+    return out.toByteArray()
+}
+
+private fun prepareAiAttachment(context: Context, uri: Uri, preferImage: Boolean): AiAttachment? {
+    val name = queryDisplayName(context, uri)
+    val mime = (context.contentResolver.getType(uri) ?: "").lowercase()
+    val size = querySize(context, uri)
+    if (preferImage || mime.startsWith("image/")) {
+        prepareAiImage(context, uri, name, size)?.let { return it }
+    }
+    return readTextAttachment(context, uri, name, mime, size)
+}
+
+private fun prepareAiImage(context: Context, uri: Uri, name: String, size: Long): AiAttachment? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    var maxDim = max(bounds.outWidth, bounds.outHeight)
+    while (maxDim / sample > 1600) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val out = ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+    var bytes = out.toByteArray()
+    if (bytes.size > 4_000_000) {
+        out.reset()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 60, out)
+        bytes = out.toByteArray()
+    }
+    bmp.recycle()
+    val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+    AiAttachment(name = name, mime = "image/jpeg", size = bytes.size.toLong(), kind = 0, imageDataUrl = dataUrl)
+}.getOrNull()
+
+private fun readTextAttachment(context: Context, uri: Uri, name: String, mime: String, size: Long): AiAttachment? {
+    val lower = name.lowercase()
+    val ext = lower.substringAfterLast('.', "")
+    val textExts = setOf(
+        "txt", "md", "markdown", "csv", "tsv", "json", "xml", "html", "htm", "log", "ini",
+        "yaml", "yml", "properties", "kt", "java", "py", "js", "ts", "jsx", "tsx", "css",
+        "scss", "sh", "bat", "sql", "go", "rs", "c", "cpp", "h", "hpp", "swift", "gradle",
+        "toml", "conf",
+    )
+    return runCatching {
+        val text: String? = when {
+            ext == "docx" -> extractDocxText(context, uri)
+            mime.startsWith("text/") || ext in textExts -> {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { readUpTo(it, 64_000) } ?: return null
+                if (bytes.isEmpty()) return null
+                val s = String(bytes, Charsets.UTF_8).trim()
+                if (s.isEmpty() || s.count { it == '\u0000' } > s.length / 20) null else s
+            }
+            else -> null
+        }
+        if (text.isNullOrBlank()) null
+        else AiAttachment(name = name, mime = mime.ifBlank { "text/plain" }, size = if (size > 0) size else text.length.toLong(), kind = 1, text = text.take(40_000))
+    }.getOrNull()
+}
+
+private fun extractDocxText(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        ZipInputStream(input).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (entry.name == "word/document.xml") {
+                    val xml = String(readUpTo(zip, 2_000_000), Charsets.UTF_8)
+                    val spaced = xml
+                        .replace(Regex("</w:p>"), "\n")
+                        .replace(Regex("<w:tab[^>]*/>"), "\t")
+                        .replace(Regex("<w:br[^>]*/>"), "\n")
+                        .replace(Regex("<[^>]+>"), "")
+                        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                        .replace("&quot;", "\"").replace("&apos;", "'")
+                    val text = spaced.replace(Regex("[ \\t]+"), " ").replace(Regex("\\n\\s*\\n+"), "\n").trim()
+                    return@use text.ifBlank { null }
+                }
+                entry = zip.nextEntry
+            }
+            null
+        }
+    }
+}.getOrNull()
+
+private fun buildAiPayload(
+    model: String,
+    systemPrompt: String,
+    history: List<AiMessage>,
+    imageDataUrl: String? = null,
+): JSONObject {
     val arr = JSONArray()
     if (systemPrompt.isNotBlank()) {
         arr.put(JSONObject().put("role", "system").put("content", systemPrompt))
     }
-    history.forEach { m ->
-        if (m.content.isNotBlank()) {
-            arr.put(JSONObject().put("role", m.role).put("content", m.content))
+    val lastIndex = history.indexOfLast { it.role == "user" }
+    history.forEachIndexed { index, m ->
+        val content: Any = if (imageDataUrl != null && index == lastIndex) {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", m.display ?: m.content))
+                .put(
+                    JSONObject().put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", imageDataUrl))
+                )
+        } else {
+            m.content
+        }
+        if (m.content.isNotBlank() || imageDataUrl != null && index == lastIndex) {
+            arr.put(JSONObject().put("role", m.role).put("content", content))
         }
     }
     return JSONObject()
@@ -514,7 +799,7 @@ private suspend fun streamAiChat(
         setRequestProperty("Content-Type", "application/json")
         setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         setRequestProperty("Accept", "text/event-stream")
-        setRequestProperty("User-Agent", "LumenCalcAI/10.1.1")
+        setRequestProperty("User-Agent", "LumenCalcAI/10.1.2")
     }
     try {
         conn.outputStream.use { out -> out.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -532,7 +817,6 @@ private suspend fun streamAiChat(
                 val trimmed = line.trim()
                 if (trimmed.isEmpty()) continue
                 if (!trimmed.startsWith("data:")) {
-                    // Some gateways ignore stream=true and return a plain JSON body.
                     if (!sawSse && trimmed.startsWith("{")) {
                         val obj = runCatching { JSONObject(trimmed) }.getOrNull()
                         val content = obj?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
@@ -568,7 +852,7 @@ private fun friendlyAiError(e: Throwable, lang: Lang): String {
         msg.contains("HTTP 429") ->
             tr(lang, "Rate limited or out of quota (HTTP 429).", "请求太频繁或额度不足（429）。")
         msg.contains("HTTP 400") ->
-            tr(lang, "Bad request: $msg", "请求参数有误：$msg")
+            tr(lang, "Bad request: $msg\nIf you sent an image, the selected model may not support vision.", "请求参数有误：$msg\n如果发送了图片，可能是当前模型不支持图片输入。")
         e is SocketTimeoutException || msg.contains("timed out", true) || msg.contains("timeout", true) ->
             tr(lang, "Request timed out. Check the network and Base URL.", "请求超时，请检查网络与接口地址。")
         msg.contains("Unable to resolve host") || msg.contains("Failed to connect") || e is IOException && msg.contains("connect", true) ->

@@ -129,12 +129,14 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 - 新增 `lumen_events` 数据并纳入备份；新增 `TimerAlarmReceiver` 后台提醒接收器。
 
 
-## AI 附加版（10.1.1）
+## AI 附加版（10.1.2）
 
-同一仓库里还有一个可选的 **AI 版**（独立包名 `com.lumen.calc.ai`，可与普通版同时安装）：
+同一仓库里还有一个可选的 **AI 版**（独立包名 `com.lumen.calc.ai`，可与普通版同时安装）。10.1.1 因输入框被键盘遮挡、缺少附件功能已删除，由 10.1.2 替代：
 
 - 新增 **AI 助手** 标签页：自带 API Key（BYOK）的 OpenAI 兼容聊天客户端
 - 流式回复（SSE）、本地保存对话、多轮上下文、系统提示词
+- **输入框随键盘抬升**（imePadding + 键盘弹出自动滚到最新消息），输入时始终能看到自己写的内容
+- **发送图片 / 文件**：图片压缩后以 vision 输入发送（需模型支持图片）；txt / md / csv / json / 代码 / docx 会提取文字后随消息发送
 - 设置内提供 DeepSeek / OpenAI / OpenRouter / Ollama / LM Studio 快捷预设，可填写任意兼容的 Base URL 与模型
 - 仅 AI 版声明 `INTERNET` 权限；普通版继续保持完全离线、不申请网络权限
 - 支持局域网 `http://` 端点（Ollama / LM Studio），公网服务请使用 https
@@ -142,7 +144,7 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 
 ```bash
 ./gradlew :app:assembleStandardRelease   # 普通版 2.3.067
-./gradlew :app:assembleAiRelease         # AI 版 10.1.1
+./gradlew :app:assembleAiRelease         # AI 版 10.1.2
 ```
 
 AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商；你想要接入 DSH Go、Ollama、LM Studio 等任何暴露 OpenAI 兼容接口的服务，只要在设置里改 Base URL / 模型 / Key 即可。
