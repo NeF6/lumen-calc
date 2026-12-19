@@ -164,7 +164,7 @@ private class Prefs(context: Context) {
 }
 
 @Composable
-fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
+fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false, initialAutostartPomodoro: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     var lang by remember { mutableStateOf(prefs.lang) }
@@ -276,6 +276,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
                             onOpenGuide = { stage = Stage.TERMS },
                             initialTab = initialTab,
                             initialScientific = initialScientific,
+                            initialAutostartPomodoro = initialAutostartPomodoro,
                         )
                     }
                 }
@@ -623,6 +624,7 @@ private fun MainScreen(
     onOpenGuide: () -> Unit,
     initialTab: String?,
     initialScientific: Boolean,
+    initialAutostartPomodoro: Boolean = false,
 ) {
     val context = LocalContext.current
     val aiEnabled = context.packageName.endsWith(".ai")
@@ -642,7 +644,13 @@ private fun MainScreen(
     }
     val cs = MaterialTheme.colorScheme
     val timeHub = remember { TimeHubState(context) }
-    var pendingGraphExpr by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        if (initialAutostartPomodoro && !timeHub.pomoRunning) {
+            timeHub.selectPomoMode(0)
+            timeHub.togglePomodoro(lang)
+        }
+    }
+    var pendingGraphExpr by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(lang) {
         while (true) {
             timeHub.tick(lang)
@@ -691,8 +699,8 @@ private fun MainScreen(
                 MainTab.FOCUS -> TimeScreen(lang, timeHub)
                 MainTab.AI -> if (aiEnabled) AiChatScreen(
                     lang = lang,
-                    onOpenGraph = { expr ->
-                        pendingGraphExpr = expr
+                    onOpenGraph = { exprs ->
+                        pendingGraphExpr = exprs
                         tab = MainTab.PRESETS
                         activityTick += 1
                     },
@@ -1246,16 +1254,16 @@ private fun PresetsScreen(
     lang: Lang,
     piDigits: Int,
     onPiDigitsChange: (Int) -> Unit,
-    graphRequest: String? = null,
+    graphRequest: List<String>? = null,
     onGraphConsumed: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     var mode by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Preset?>(null) }
-    var graphExpr by remember { mutableStateOf<String?>(null) }
+    var graphExpr by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(graphRequest) {
-        if (!graphRequest.isNullOrBlank()) {
+        if (!graphRequest.isNullOrEmpty()) {
             graphExpr = graphRequest
             mode = 3
             onGraphConsumed()
@@ -1461,28 +1469,66 @@ private fun TextCalcPane(lang: Lang, modifier: Modifier = Modifier) {
     }
 }
 
+private data class GraphSeries(val expr: String, val colorIndex: Int)
+
 @Composable
-private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: String? = null) {
+private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<String>? = null) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
-    var expr by remember { mutableStateOf("x^2") }
+    val series = remember { mutableStateListOf(GraphSeries("x^2", 0)) }
     LaunchedEffect(request) {
-        if (!request.isNullOrBlank()) expr = request
+        if (!request.isNullOrEmpty()) {
+            series.clear()
+            request.forEachIndexed { i, e -> series.add(GraphSeries(e.trim(), i)) }
+        }
     }
     var scale by remember { mutableFloatStateOf(44f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var readout by remember { mutableStateOf("") }
+    val colors = listOf(
+        cs.primary, cs.secondary, cs.tertiary, cs.error,
+        Color(0xFF6A1B9A), Color(0xFF00838F), Color(0xFF8D6E63), Color(0xFF2E7D32),
+    )
     Column(modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = expr,
-            onValueChange = { expr = it },
-            label = { Text(tr(lang, "y = f(x)", "y = f(x)")) },
-            singleLine = true,
-            shape = RoundedCornerShape(tokens.field),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        series.forEachIndexed { index, item ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(colors[item.colorIndex % colors.size])
+                        .clickable {
+                            series[index] = item.copy(colorIndex = (item.colorIndex + 1) % colors.size)
+                        }
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = item.expr,
+                    onValueChange = { series[index] = item.copy(expr = it) },
+                    label = { Text(tr(lang, "y = f(x)", "y = f(x)")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(tokens.field),
+                    modifier = Modifier.weight(1f),
+                )
+                if (series.size > 1) {
+                    TextButton(onClick = { series.removeAt(index) }) {
+                        Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmallChip(tr(lang, "＋ Function", "＋ 加函数")) {
+                if (series.size < 6) series.add(GraphSeries("sin(x)", series.size))
+            }
             SmallChip(tr(lang, "Reset", "复位")) { scale = 44f; offset = Offset.Zero; readout = "" }
             SmallChip(tr(lang, "Zoom +", "放大")) { scale = (scale * 1.25f).coerceAtMost(400f) }
             SmallChip(tr(lang, "Zoom −", "缩小")) { scale = (scale / 1.25f).coerceAtLeast(4f) }
@@ -1499,7 +1545,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: String
             Canvas(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(expr) {
+                    .pointerInput(series.size) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
                             val old = scale
                             val new = (old * zoom).coerceIn(4f, 400f)
@@ -1507,13 +1553,15 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: String
                             scale = new
                         }
                     }
-                    .pointerInput(expr) {
+                    .pointerInput(series.toList()) {
                         detectTapGestures { pos ->
                             val originX = size.width / 2f + offset.x
                             val originY = size.height / 2f + offset.y
                             val wx = (pos.x - originX) / scale
-                            val y = evalFunction(expr, wx.toDouble())
-                            readout = "x = ${CalcEngine.format(wx.toDouble())} , y = " + (y?.let { CalcEngine.format(it) } ?: "—")
+                            val ys = series.mapIndexedNotNull { i, item ->
+                                evalFunction(item.expr, wx.toDouble())?.let { "y${i + 1} = ${CalcEngine.format(it)}" }
+                            }
+                            readout = "x = ${CalcEngine.format(wx.toDouble())}" + if (ys.isEmpty()) "" else " · " + ys.joinToString(" · ")
                         }
                     }
             ) {
@@ -1533,37 +1581,44 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: String
                 }
                 drawLine(axisColor, Offset(0f, originY), Offset(size.width, originY), 2f)
                 drawLine(axisColor, Offset(originX, 0f), Offset(originX, size.height), 2f)
-                val path = Path()
-                var started = false
-                var px = 0f
-                while (px <= size.width) {
-                    val wx = (px - originX) / scale
-                    val y = evalFunction(expr, wx.toDouble())
-                    if (y == null || y.isNaN() || y.isInfinite()) {
-                        started = false
-                    } else {
-                        val py = originY - (y * scale).toFloat()
-                        if (py > -size.height && py < size.height * 2) {
-                            if (!started) {
-                                path.moveTo(px, py)
-                                started = true
-                            } else {
-                                path.lineTo(px, py)
-                            }
-                        } else {
+                series.forEach { item ->
+                    val path = Path()
+                    var started = false
+                    var px = 0f
+                    while (px <= size.width) {
+                        val wx = (px - originX) / scale
+                        val y = evalFunction(item.expr, wx.toDouble())
+                        if (y == null || y.isNaN() || y.isInfinite()) {
                             started = false
+                        } else {
+                            val py = originY - (y * scale).toFloat()
+                            if (py > -size.height && py < size.height * 2) {
+                                if (!started) {
+                                    path.moveTo(px, py)
+                                    started = true
+                                } else {
+                                    path.lineTo(px, py)
+                                }
+                            } else {
+                                started = false
+                            }
                         }
+                        px += 2f
                     }
-                    px += 2f
+                    drawPath(
+                        path,
+                        color = colors[item.colorIndex % colors.size],
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
                 }
-                drawPath(path, color = cs.primary, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            if (readout.isNotBlank()) readout else tr(lang, "Pinch to zoom, drag to pan, tap to read the value.", "双指缩放、拖动平移、点图读数。"),
+            if (readout.isNotBlank()) readout else tr(lang, "Pinch to zoom, drag to pan, tap to read values. Tap a color dot to change a curve's color.", "双指缩放、拖动平移、点图读数；点颜色圆点可切换曲线颜色。"),
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
+            maxLines = 2,
         )
     }
 }
@@ -2401,6 +2456,34 @@ private fun NotesScreen(lang: Lang) {
 /* ------------------------------------------------------------------ */
 
 @Composable
+private fun BackupActionCard(title: String, subtitle: String, button: String, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val shape = RoundedCornerShape(tokens.card)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cs.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, cs.outlineVariant.copy(alpha = 0.6f), shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(tokens.button),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        ) { Text(button) }
+    }
+}
+
+@Composable
 private fun SettingsScreen(
     lang: Lang,
     currentFont: FontChoice,
@@ -2651,19 +2734,20 @@ private fun SettingsScreen(
         )
 
         SectionLabel(tr(lang, "Backup", "备份"))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { runCatching { exportLauncher.launch("lumen-calc-backup.json") } }) {
-                Text(tr(lang, "Export backup", "导出备份"))
-            }
-            Spacer(Modifier.width(4.dp))
-            TextButton(onClick = {
-                runCatching { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
-            }) {
-                Text(tr(lang, "Import backup", "导入备份"))
-            }
-        }
+        BackupActionCard(
+            title = tr(lang, "Export backup", "导出备份"),
+            subtitle = tr(lang, "Save settings, words, scratchpad, history and timers to a JSON file.", "把设置、词库、草稿纸、计算历史、计时数据导出为 JSON 文件。"),
+            button = tr(lang, "Export", "导出"),
+        ) { runCatching { exportLauncher.launch("lumen-calc-backup.json") } }
+        Spacer(Modifier.height(8.dp))
+        BackupActionCard(
+            title = tr(lang, "Import backup", "导入备份"),
+            subtitle = tr(lang, "Restore from a previously exported JSON backup.", "从之前导出的 JSON 备份恢复数据。"),
+            button = tr(lang, "Import", "导入"),
+        ) { runCatching { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) } }
+        Spacer(Modifier.height(4.dp))
         Text(
-            tr(lang, "Includes settings, words, scratchpad and calculator history.", "包含设置、词库、草稿纸与计算历史。"),
+            tr(lang, "Includes settings, words, scratchpad, history, timers and to-dos.", "包含设置、词库、草稿纸、计算历史、计时与待办。"),
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
         )
@@ -2692,7 +2776,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.2.1" else "Lumen Calc · 2.3.067.10", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.0" else "Lumen Calc · 2.3.068", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2702,7 +2786,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.067.10 / AI 10.2.1
+            Lumen Calc 2.3.068 / AI 10.3.0
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

@@ -1,14 +1,20 @@
 package com.lumen.calc
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +93,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -98,7 +107,15 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.Calendar
+import java.util.Locale
 import java.util.zip.ZipInputStream
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import java.security.KeyStore
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.random.Random
 
@@ -106,7 +123,7 @@ internal data class AiMessage(
     val role: String,
     val content: String,
     val display: String? = null,
-    val graph: String? = null,
+    val graphs: List<String> = emptyList(),
     val reasoning: String? = null,
 )
 
@@ -125,6 +142,7 @@ internal data class AiConversation(
     val title: String,
     val updatedAt: Long,
     val messages: List<AiMessage>,
+    val pinned: Boolean = false,
 )
 
 private data class AiAttachment(
@@ -135,7 +153,55 @@ private data class AiAttachment(
     val kind: Int,
     val text: String? = null,
     val imageDataUrl: String? = null,
+    val ocrText: String? = null,
 )
+
+internal object AiSecretBox {
+    private const val ALIAS = "lumen_ai_api_key"
+    private const val TRANSFORM = "AES/GCM/NoPadding"
+
+    private fun key(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(ALIAS, null) as? SecretKey
+        if (existing != null) existing else {
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            kg.init(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            kg.generateKey()
+        }
+    }.getOrNull()
+
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORM)
+            val k = key() ?: return plain
+            cipher.init(Cipher.ENCRYPT_MODE, k)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            "enc:" + Base64.encodeToString(iv + ct, Base64.NO_WRAP)
+        }.getOrDefault(plain)
+    }
+
+    fun decrypt(stored: String): String {
+        if (stored.isEmpty() || !stored.startsWith("enc:")) return stored
+        return runCatching {
+            val bytes = Base64.decode(stored.removePrefix("enc:"), Base64.NO_WRAP)
+            if (bytes.size < 13) return ""
+            val iv = bytes.copyOfRange(0, 12)
+            val ct = bytes.copyOfRange(12, bytes.size)
+            val k = key() ?: return stored
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+}
 
 private data class AiPreset(val name: String, val baseUrl: String, val model: String, val extraModels: List<String> = emptyList())
 
@@ -176,6 +242,17 @@ internal class AiStore(context: Context) {
         get() = sp.getString("currentConversationId", null)
         set(v) = sp.edit().putString("currentConversationId", v).apply()
 
+    var confirmWrites: Boolean
+        get() = sp.getBoolean("confirmWrites", true)
+        set(v) = sp.edit().putBoolean("confirmWrites", v).apply()
+
+    var privacyMode: Boolean
+        get() = sp.getBoolean("privacyMode", false)
+        set(v) = sp.edit().putBoolean("privacyMode", v).apply()
+
+    fun toolEnabled(name: String): Boolean = sp.getBoolean("tool_on_$name", true)
+    fun setToolEnabled(name: String, on: Boolean) = sp.edit().putBoolean("tool_on_$name", on).apply()
+
     fun loadProviders(): List<AiProvider> {
         val raw = sp.getString("providers", null)
         if (raw == null) {
@@ -196,6 +273,7 @@ internal class AiStore(context: Context) {
                 model = model,
             )
             saveProviders(listOf(migrated))
+            sp.edit().remove("apiKey").apply()
             return listOf(migrated)
         }
         return runCatching {
@@ -208,7 +286,7 @@ internal class AiStore(context: Context) {
                     id = o.optString("id").ifBlank { newAiId() },
                     name = o.optString("name").ifBlank { "Provider" },
                     baseUrl = o.optString("baseUrl"),
-                    apiKey = o.optString("apiKey"),
+                    apiKey = AiSecretBox.decrypt(o.optString("apiKey")),
                     models = models,
                     model = o.optString("model").ifBlank { models.firstOrNull() ?: "" },
                     compatMode = o.optBoolean("compatMode", false),
@@ -224,7 +302,7 @@ internal class AiStore(context: Context) {
                 arr.put(
                     JSONObject()
                         .put("id", p.id).put("name", p.name).put("baseUrl", p.baseUrl)
-                        .put("apiKey", p.apiKey).put("model", p.model).put("compatMode", p.compatMode)
+                        .put("apiKey", AiSecretBox.encrypt(p.apiKey)).put("model", p.model).put("compatMode", p.compatMode)
                         .put("models", JSONArray(p.models))
                 )
             }
@@ -254,19 +332,23 @@ internal class AiStore(context: Context) {
                 val msgs = o.optJSONArray("messages") ?: JSONArray()
                 val list = (0 until msgs.length()).mapNotNull { j ->
                     val m = msgs.optJSONObject(j) ?: return@mapNotNull null
+                    val gArr = m.optJSONArray("graphs")
+                    val gl = if (gArr != null) (0 until gArr.length()).map { gArr.optString(it) }.filter { it.isNotBlank() }
+                    else m.optString("graph", "").ifBlank { null }?.let { listOf(it) } ?: emptyList()
                     AiMessage(
                         role = m.optString("role", "user"),
                         content = m.optString("content", ""),
                         display = m.optString("display", "").ifBlank { null },
-                        graph = m.optString("graph", "").ifBlank { null },
+                        graphs = gl,
                         reasoning = m.optString("reasoning", "").ifBlank { null },
                     )
-                }.filter { it.content.isNotBlank() || !it.graph.isNullOrBlank() || !it.reasoning.isNullOrBlank() }
+                }.filter { it.content.isNotBlank() || it.graphs.isNotEmpty() || !it.reasoning.isNullOrBlank() }
                 AiConversation(
                     id = o.optString("id").ifBlank { newAiId() },
                     title = o.optString("title").ifBlank { "新对话" },
                     updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
                     messages = list,
+                    pinned = o.optBoolean("pinned", false),
                 )
             }.filter { it.messages.isNotEmpty() }
         }.getOrDefault(emptyList())
@@ -280,11 +362,14 @@ internal class AiStore(context: Context) {
                 c.messages.forEach { m ->
                     val o = JSONObject().put("role", m.role).put("content", m.content)
                     if (m.display != null) o.put("display", m.display)
-                    if (m.graph != null) o.put("graph", m.graph)
+                    if (m.graphs.isNotEmpty()) o.put("graphs", JSONArray(m.graphs))
                     if (m.reasoning != null) o.put("reasoning", m.reasoning)
                     msgs.put(o)
                 }
-                arr.put(JSONObject().put("id", c.id).put("title", c.title).put("updatedAt", c.updatedAt).put("messages", msgs))
+                arr.put(
+                    JSONObject().put("id", c.id).put("title", c.title).put("updatedAt", c.updatedAt)
+                        .put("messages", msgs).put("pinned", c.pinned)
+                )
             }
             sp.edit().putString("conversations", arr.toString()).apply()
         }
@@ -295,9 +380,110 @@ private fun conversationTitle(messages: List<AiMessage>): String =
     messages.firstOrNull { it.role == "user" }?.let { (it.display ?: it.content).lineSequence().lastOrNull { l -> l.isNotBlank() }?.trim() }?.take(24)
         ?.ifBlank { null } ?: "新对话"
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class PendingApproval(
+    val toolName: String,
+    val preview: List<String>,
+    val deferred: CompletableDeferred<Boolean>,
+)
+
+private sealed class AiUndo {
+    data class Vocab(val previous: List<VocabWord>) : AiUndo()
+    data class Todos(val previous: List<TodoItem>) : AiUndo()
+    data class Events(val previous: List<CountdownEvent>) : AiUndo()
+}
+
+private val ALL_AI_TOOLS = listOf(
+    "create_vocabulary", "create_todos", "update_vocabulary_word", "get_vocabulary",
+    "get_todos", "get_stats", "plot_function", "calculate", "create_event",
+    "convert_unit", "date_calc", "create_sticky_note",
+)
+
+private fun toolLabel(lang: Lang, name: String): String = when (name) {
+    "create_vocabulary" -> tr(lang, "Create vocabulary words", "创建单词")
+    "create_todos" -> tr(lang, "Create to-do items", "创建待办")
+    "update_vocabulary_word" -> tr(lang, "Update vocabulary words", "更新单词")
+    "get_vocabulary" -> tr(lang, "Read vocabulary", "读取单词")
+    "get_todos" -> tr(lang, "Read to-do list", "读取待办")
+    "get_stats" -> tr(lang, "Read app statistics", "读取应用统计")
+    "plot_function" -> tr(lang, "Plot function graph", "画函数图像")
+    "calculate" -> tr(lang, "Calculate expression", "计算表达式")
+    "create_event" -> tr(lang, "Create event countdown", "创建纪念日")
+    "convert_unit" -> tr(lang, "Convert units", "单位换算")
+    "date_calc" -> tr(lang, "Date calculation", "日期计算")
+    "create_sticky_note" -> tr(lang, "Create sticky note", "创建草稿便利贴")
+    else -> name
+}
+
+private fun toolDescription(lang: Lang, name: String): String = when (name) {
+    "create_vocabulary" -> tr(lang, "Let AI add English words with meanings, part of speech and unit tags to the vocabulary trainer.", "允许 AI 向单词本新增单词（含释义、词性、单元分组）。")
+    "create_todos" -> tr(lang, "Let AI create to-do items (supports sub-task lines).", "允许 AI 创建待办事项（支持子任务拆解）。")
+    "update_vocabulary_word" -> tr(lang, "Let AI add example sentences / memory tips or fix words.", "允许 AI 修改单词的例句、记忆法、释义等。")
+    "get_vocabulary" -> tr(lang, "Let AI read your vocabulary (all / due / wrong / flagged / by unit).", "允许 AI 读取你的单词本（全部/待复习/错词/收藏/分组）。")
+    "get_todos" -> tr(lang, "Let AI read your to-do list.", "允许 AI 读取待办清单。")
+    "get_stats" -> tr(lang, "Let AI read today's study, focus and to-do statistics.", "允许 AI 读取今日复习、专注、待办统计。")
+    "plot_function" -> tr(lang, "Let AI draw functions in the graph page and chat cards.", "允许 AI 在图像页和对话里画函数。")
+    "calculate" -> tr(lang, "Let AI use the calculator engine for exact arithmetic.", "允许 AI 用计算器引擎精确计算。")
+    "create_event" -> tr(lang, "Let AI create anniversary / event countdowns.", "允许 AI 创建纪念日倒计时。")
+    "convert_unit" -> tr(lang, "Let AI convert length / area / volume / mass / temperature / data units.", "允许 AI 做单位换算。")
+    "date_calc" -> tr(lang, "Let AI do date calculations (today + N days, days until a date).", "允许 AI 做日期计算。")
+    "create_sticky_note" -> tr(lang, "Let AI add a sticky note to the scratchpad.", "允许 AI 在草稿纸添加便利贴。")
+    else -> name
+}
+
+private fun previewAiTool(lang: Lang, name: String, argsJson: String): List<String> {
+    val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+    val lines = mutableListOf<String>()
+    when (name) {
+        "create_vocabulary" -> {
+            val arr = args.optJSONArray("words") ?: JSONArray()
+            for (i in 0 until minOf(arr.length(), 12)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val w = o.optString("word").trim()
+                val m = o.optString("meaning").trim()
+                val pos = o.optString("pos").trim()
+                val tag = o.optString("tag").trim()
+                if (w.isNotEmpty()) lines.add("$w — $m" + (if (pos.isNotBlank()) " ($pos)" else "") + (if (tag.isNotBlank()) " · $tag" else ""))
+            }
+            if (arr.length() > 12) lines.add("… +${arr.length() - 12}")
+        }
+        "create_todos" -> {
+            val arr = args.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until minOf(arr.length(), 12)) {
+                val title = when (val el = arr.opt(i)) {
+                    is JSONObject -> el.optString("title").ifBlank { el.optString("text") }
+                    is String -> el
+                    else -> ""
+                }.trim()
+                if (title.isNotEmpty()) lines.add("• $title")
+            }
+            if (arr.length() > 12) lines.add("… +${arr.length() - 12}")
+        }
+        "update_vocabulary_word" -> {
+            lines.add(args.optString("word") + " ← " + listOfNotNull(
+                args.optString("meaning").takeIf { it.isNotBlank() }?.let { tr(lang, "meaning: ", "释义：") + it },
+                args.optString("pos").takeIf { it.isNotBlank() }?.let { tr(lang, "pos: ", "词性：") + it },
+                args.optString("example").takeIf { it.isNotBlank() }?.let { tr(lang, "example/tip", "例句/记忆法") },
+            ).joinToString(" · "))
+        }
+        "create_event" -> lines.add("${args.optString("title")} · ${args.optString("date")}")
+        "create_sticky_note" -> lines.add(args.optString("text").take(80))
+        else -> lines.add(toolLabel(lang, name))
+    }
+    if (lines.isEmpty()) lines.add(toolLabel(lang, name))
+    return lines
+}
+
+private fun conversationMarkdown(c: AiConversation): String = buildString {
+    append("# ").append(c.title).append("\n\n")
+    c.messages.forEach { m ->
+        append(if (m.role == "user") "## You\n\n" else "## Assistant\n\n")
+        append(m.display ?: m.content).append("\n\n")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
+internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
@@ -305,6 +491,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
     val store = remember { AiStore(context) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val tts = rememberTtsHolder()
 
     val providers = remember { mutableStateListOf<AiProvider>().apply { addAll(store.loadProviders()) } }
     var selectedProviderId by remember { mutableStateOf(store.selectedProviderId ?: providers.firstOrNull()?.id) }
@@ -326,14 +513,33 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
     var input by remember { mutableStateOf("") }
     var streaming by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
     var currentJob by remember { mutableStateOf<Job?>(null) }
     var pendingAttachment by remember { mutableStateOf<AiAttachment?>(null) }
     var preparingAttachment by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var historyQuery by remember { mutableStateOf("") }
+    var conversationMenuTarget by remember { mutableStateOf<AiConversation?>(null) }
     var screen by remember { mutableStateOf("chat") }
     var editingProviderId by remember { mutableStateOf<String?>(null) }
+    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    var confirmWrites by remember { mutableStateOf(store.confirmWrites) }
+    var privacyMode by remember { mutableStateOf(store.privacyMode) }
+    var toolVersion by remember { mutableIntStateOf(0) }
+    var pendingApproval by remember { mutableStateOf<PendingApproval?>(null) }
+    val undoStack = remember { mutableStateListOf<AiUndo>() }
+
+    fun saveStoreConversations() {
+        if (privacyMode) {
+            store.saveConversations(emptyList())
+            store.currentConversationId = null
+        } else {
+            store.saveConversations(conversations)
+            store.currentConversationId = currentId
+        }
+    }
 
     fun persistCurrent() {
         val idx = conversations.indexOfFirst { it.id == currentId }
@@ -344,30 +550,32 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
             updatedAt = System.currentTimeMillis(),
             messages = messages.toList(),
         )
-        store.saveConversations(conversations)
-        store.currentConversationId = currentId
+        saveStoreConversations()
     }
 
     fun switchConversation(id: String) {
-        if (id == currentId) return
+        if (id == currentId || streaming) return
         persistCurrent()
         currentId = id
         messages.clear()
         messages.addAll(conversations.firstOrNull { it.id == id }?.messages ?: emptyList())
-        store.currentConversationId = id
+        store.currentConversationId = if (privacyMode) null else id
         error = null
+        info = null
     }
 
     fun newConversation() {
+        if (streaming) return
         if (messages.isNotEmpty()) persistCurrent()
         val conv = AiConversation(newAiId(), "新对话", System.currentTimeMillis(), emptyList())
         conversations.add(0, conv)
         currentId = conv.id
         messages.clear()
-        store.currentConversationId = conv.id
-        store.saveConversations(conversations)
+        undoStack.clear()
         error = null
+        info = null
         pendingAttachment = null
+        saveStoreConversations()
     }
 
     fun deleteConversation(id: String) {
@@ -384,8 +592,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
             messages.clear()
             messages.addAll(conversations.first().messages)
         }
-        store.currentConversationId = currentId
-        store.saveConversations(conversations)
+        saveStoreConversations()
     }
 
     fun updateProvider(updated: AiProvider) {
@@ -396,19 +603,21 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
         store.saveProviders(providers)
     }
 
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
-    LaunchedEffect(imeVisible) {
-        if (imeVisible && messages.isNotEmpty()) {
-            runCatching { listState.scrollToItem(messages.lastIndex) }
+    fun undoLast() {
+        val undo = undoStack.removeLastOrNull() ?: return
+        when (undo) {
+            is AiUndo.Vocab -> VocabStore(context).save(undo.previous)
+            is AiUndo.Todos -> TodoStore(context).save(undo.previous)
+            is AiUndo.Events -> {
+                EventStore(context).save(undo.previous)
+                EventWidgetProvider.refresh(context)
+            }
         }
-    }
-    LaunchedEffect(messages.size, currentId) {
-        if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
-        }
+        info = tr(lang, "Undid the last AI change.", "已撤销上一次 AI 修改。")
+        error = null
     }
 
-    fun attachFrom(uri: Uri, preferImage: Boolean) {
+    fun applyAttachment(uri: Uri, preferImage: Boolean) {
         preparingAttachment = true
         error = null
         scope.launch {
@@ -426,12 +635,34 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) attachFrom(uri, preferImage = true)
+        if (uri != null) applyAttachment(uri, preferImage = true)
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) attachFrom(uri, preferImage = false)
+        if (uri != null) applyAttachment(uri, preferImage = false)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = captureUri
+        if (ok && uri != null) applyAttachment(uri, preferImage = true)
+    }
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val heard = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+        if (heard.isNotBlank()) {
+            input = if (input.isBlank()) heard else "$input $heard"
+            error = null
+        }
     }
 
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && messages.isNotEmpty()) {
+            runCatching { listState.scrollToItem(messages.lastIndex) }
+        }
+    }
+    LaunchedEffect(messages.size, currentId) {
+        if (messages.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             currentJob?.cancel()
@@ -456,7 +687,8 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
             screen = "edit"
             return
         }
-        if (p.apiKey.isBlank() && !p.baseUrl.contains("localhost") && !p.baseUrl.contains("127.0.0.1")) {
+        val local = p.baseUrl.contains("localhost") || p.baseUrl.contains("127.0.0.1")
+        if (p.apiKey.isBlank() && !local) {
             error = tr(lang, "Add an API key for this provider.", "请先在提供方里填写 API Key。")
             editingProviderId = p.id
             screen = "edit"
@@ -479,9 +711,11 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
             else -> "$userText\n\n[File: ${att.name}]\n${att.text.orEmpty()}"
         }
         val imageDataUrl = if (att != null && att.kind == 0) att.imageDataUrl else null
+        val imageOcr = if (att != null && att.kind == 0) att.ocrText else null
         input = ""
         pendingAttachment = null
         error = null
+        info = null
         messages.add(AiMessage("user", apiContent, display))
         val assistantIndex = messages.size
         messages.add(AiMessage("assistant", ""))
@@ -493,11 +727,14 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
         val compat = p.compatMode
         val reasoningValue = reasoning
         val history = messages.subList(0, assistantIndex).toList()
+        val confirmNow = confirmWrites
+        val enabledTools = ALL_AI_TOOLS.filter { store.toolEnabled(it) }.toSet()
+        val toolsVersionUsed = toolVersion
 
         streaming = true
         currentJob = scope.launch {
             val notes = mutableListOf<String>()
-            var graphExpr: String? = null
+            val graphExprs = mutableListOf<String>()
             val allText = StringBuilder()
             val allReasoning = StringBuilder()
             fun refreshAssistant() {
@@ -515,29 +752,48 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                         "assistant",
                         content,
                         display,
-                        graphExpr,
+                        graphExprs.toList(),
                         allReasoning.toString().ifBlank { null },
                     )
                 }
             }
             try {
-                val transcript = buildTranscript(model, history, imageDataUrl, compat)
+                var transcript = buildTranscript(model, history, imageDataUrl, compat)
+                var usedOcrFallback = false
                 var round = 0
                 while (round < 5) {
-                    val payload = buildAiPayload(model, transcript, tools = true, reasoning = reasoningValue)
-                    val result = streamAiChat(
-                        base, key, payload,
-                        onDelta = { delta ->
-                            allText.append(delta)
+                    val payload = buildAiPayload(model, transcript, enabledTools, reasoningValue)
+                    val result: StreamResult
+                    try {
+                        result = streamAiChat(
+                            base, key, payload,
+                            onDelta = { delta ->
+                                allText.append(delta)
+                                refreshAssistant()
+                            },
+                            onReasoning = { chunk ->
+                                allReasoning.append(chunk)
+                                refreshAssistant()
+                            },
+                        )
+                    } catch (e: Exception) {
+                        if (!usedOcrFallback && imageDataUrl != null && !imageOcr.isNullOrBlank() && e is IOException) {
+                            usedOcrFallback = true
+                            val fallbackHistory = history.toMutableList()
+                            val li = fallbackHistory.indexOfLast { it.role == "user" }
+                            if (li >= 0) {
+                                val m = fallbackHistory[li]
+                                fallbackHistory[li] = m.copy(content = m.content + "\n\n[Image OCR text]\n" + imageOcr, display = m.display)
+                            }
+                            notes.add(tr(lang, "Image input rejected — retried with built-in OCR text.", "图片输入被拒绝，已改用内置 OCR 文字重试。"))
+                            transcript = buildTranscript(model, fallbackHistory, null, compat)
+                            round = 0
                             refreshAssistant()
-                        },
-                        onReasoning = { chunk ->
-                            allReasoning.append(chunk)
-                            refreshAssistant()
-                        },
-                    )
+                            continue
+                        }
+                        throw e
+                    }
                     if (result.toolCalls.isEmpty()) break
-                    // Assistant message carrying the tool calls.
                     val assistantJson = JSONObject().put("role", "assistant")
                     if (result.content.isNotBlank()) assistantJson.put("content", result.content)
                     val tcArr = JSONArray()
@@ -550,25 +806,50 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                     assistantJson.put("tool_calls", tcArr)
                     transcript.add(assistantJson)
                     for (tc in result.toolCalls) {
-                        val outcome = executeAiTool(context, lang, tc.name, tc.arguments)
+                        val enabled = tc.name in enabledTools
+                        if (!enabled) {
+                            val errJson = JSONObject().put("ok", false).put("error", "tool disabled by user").toString()
+                            notes.add(tr(lang, "Tool disabled: ${toolLabel(lang, tc.name)}", "工具已关闭：${toolLabel(lang, tc.name)}"))
+                            transcript.add(JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", errJson))
+                            refreshAssistant()
+                            continue
+                        }
+                        val writeTool = tc.name in setOf("create_vocabulary", "create_todos", "update_vocabulary_word", "create_event", "create_sticky_note")
+                        if (writeTool && confirmNow) {
+                            val deferred = CompletableDeferred<Boolean>()
+                            pendingApproval = PendingApproval(tc.name, previewAiTool(lang, tc.name, tc.arguments), deferred)
+                            val approved: Boolean
+                            try {
+                                approved = deferred.await()
+                            } finally {
+                                pendingApproval = null
+                            }
+                            if (!approved) {
+                                val cancelJson = JSONObject().put("ok", false).put("cancelled", true).toString()
+                                notes.add(tr(lang, "Cancelled: ${toolLabel(lang, tc.name)}", "已取消：${toolLabel(lang, tc.name)}"))
+                                transcript.add(JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", cancelJson))
+                                refreshAssistant()
+                                continue
+                            }
+                        }
+                        val outcome = executeAiTool(context, lang, tc.name, tc.arguments) { undo ->
+                            undoStack.add(undo)
+                        }
                         notes.add(outcome.summary)
-                        if (outcome.graph != null) graphExpr = outcome.graph
-                        transcript.add(
-                            JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", outcome.json)
-                        )
+                        if (outcome.graph != null) graphExprs.add(outcome.graph)
+                        transcript.add(JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", outcome.json))
                         refreshAssistant()
                     }
                     round++
                 }
-                val content = allText.toString()
-                if (content.isBlank() && notes.isEmpty()) {
+                if (allText.isBlank() && notes.isEmpty() && graphExprs.isEmpty()) {
                     allText.append(tr(lang, "(empty reply)", "（没有收到回复）"))
                 }
                 refreshAssistant()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (assistantIndex < messages.size && messages[assistantIndex].content.isBlank() && notes.isEmpty()) {
+                if (assistantIndex < messages.size && messages[assistantIndex].content.isBlank() && notes.isEmpty() && graphExprs.isEmpty()) {
                     messages.removeAt(assistantIndex)
                 }
                 error = friendlyAiError(e, lang)
@@ -623,9 +904,33 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
         )
         return
     }
+    if (screen == "tools") {
+        AiToolsScreen(
+            lang = lang,
+            store = store,
+            confirmWrites = confirmWrites,
+            onConfirmWritesChange = { confirmWrites = it; store.confirmWrites = it },
+            privacyMode = privacyMode,
+            onPrivacyChange = { on ->
+                privacyMode = on
+                store.privacyMode = on
+                if (on) {
+                    store.saveConversations(emptyList())
+                    store.currentConversationId = null
+                } else {
+                    saveStoreConversations()
+                }
+            },
+            toolVersion = toolVersion,
+            onToolChanged = { toolVersion++ },
+            onBack = { screen = "chat" },
+        )
+        return
+    }
 
     val hasUsableProvider = provider != null && (provider.apiKey.isNotBlank() || provider.baseUrl.contains("localhost") || provider.baseUrl.contains("127.0.0.1"))
     val canSend = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment && !streaming
+    val approxTokens = messages.sumOf { it.content.length + it.reasoning.orEmpty().length + it.display.orEmpty().length } / 4
 
     Column(
         Modifier
@@ -697,7 +1002,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                         text = { Text(tr(lang, "Manage providers…", "管理提供方…"), color = cs.primary) },
                         onClick = { showModelMenu = false; screen = "providers" },
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(color = cs.outlineVariant)
                     Text(
                         tr(lang, "Model", "模型"),
                         style = MaterialTheme.typography.labelSmall,
@@ -730,7 +1035,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                             )
                         }
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = cs.outlineVariant)
                     Text(
                         tr(lang, "Reasoning", "推理强度"),
                         style = MaterialTheme.typography.labelSmall,
@@ -757,6 +1062,20 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                             },
                         )
                     }
+                    HorizontalDivider(color = cs.outlineVariant)
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, "Tools & permissions…", "工具与权限…"), color = cs.primary) },
+                        onClick = {
+                            showModelMenu = false
+                            screen = "tools"
+                        },
+                    )
+                    Text(
+                        tr(lang, "This chat ≈ $approxTokens tokens", "当前对话约 $approxTokens tokens"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                 }
             }
             Spacer(Modifier.width(10.dp))
@@ -783,7 +1102,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                         Button(
                             onClick = {
                                 editingProviderId = provider?.id
-                                screen = if (provider == null) "edit" else "edit"
+                                screen = "edit"
                             },
                             shape = RoundedCornerShape(tokens.button),
                         ) { Text(if (provider == null) tr(lang, "Add provider", "添加提供方") else tr(lang, "Configure provider", "配置提供方")) }
@@ -798,12 +1117,37 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                 contentPadding = PaddingValues(vertical = 6.dp),
             ) {
                 items(messages) { msg ->
-                    AiBubble(msg, showCursor = streaming && msg == messages.lastOrNull(), onOpenGraph = onOpenGraph, lang = lang)
+                    AiBubble(
+                        msg = msg,
+                        showCursor = streaming && msg == messages.lastOrNull(),
+                        onOpenGraph = onOpenGraph,
+                        onSpeak = { text ->
+                            if (!tts.speak(text)) error = tr(lang, "Speech engine unavailable — install/update a TTS engine.", "语音引擎不可用，请安装或更新系统语音引擎。")
+                        },
+                        lang = lang,
+                    )
                 }
             }
         }
 
-        // ---- pending attachment / error ----
+        // ---- undo / info / attachment / error ----
+        if (undoStack.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    tr(lang, "AI changed your data", "AI 刚刚修改了应用数据"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { undoLast() }) { Text(tr(lang, "Undo", "撤销")) }
+            }
+        }
+        info?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.primary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+        }
         if (preparingAttachment || pendingAttachment != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
@@ -848,6 +1192,25 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                 color = cs.error,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
+        }
+
+        // ---- quick prompt templates ----
+        if (!streaming && (input.isEmpty() || messages.isEmpty())) {
+            val templates = listOf(
+                tr(lang, "Explain this problem: ", "解释这道题："),
+                tr(lang, "Create 5 practice questions about ", "出 5 道练习题，主题是："),
+                tr(lang, "Organise my wrong words: add example sentences and memory tips, then write them back to the vocabulary list.", "整理我的错词本：给错词补充例句和记忆法并写回单词本。"),
+                tr(lang, "Show my study stats and suggest what to do next.", "查看我的学习统计并给出下一步建议。"),
+                tr(lang, "Plot the function y = ", "画函数 y = "),
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                templates.forEach { t ->
+                    SmallChip(t.take(22) + if (t.length > 22) "…" else "") { input = t }
+                }
+            }
         }
 
         // ---- bottom pill input ----
@@ -896,12 +1259,32 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                             }
                         },
                     )
-                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang == Lang.ZH) "zh-CN" else "en-US")
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, tr(lang, "Speak your message", "说出你的问题"))
+                            }
+                            runCatching { voiceLauncher.launch(intent) }.onFailure {
+                                error = tr(lang, "Speech recognition is unavailable on this device", "此设备没有可用的语音识别服务")
+                            }
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ai_mic),
+                            contentDescription = tr(lang, "Voice input", "语音输入"),
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(2.dp))
                     Box(
                         Modifier
                             .size(42.dp)
                             .clip(CircleShape)
-                            .background(if (streaming) cs.primary else if (canSend) cs.primary else cs.surfaceVariant)
+                            .background(if (streaming || canSend) cs.primary else cs.surfaceVariant)
                             .clickable(enabled = streaming || canSend) {
                                 if (streaming) {
                                     currentJob?.cancel()
@@ -933,6 +1316,42 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
         }
     }
 
+    if (pendingApproval != null) {
+        val approval = pendingApproval!!
+        AlertDialog(
+            onDismissRequest = {
+                pendingApproval = null
+                approval.deferred.complete(false)
+            },
+            title = { Text(tr(lang, "Confirm AI action", "确认 AI 操作")) },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        tr(lang, "The AI wants to: ${toolLabel(lang, approval.toolName)}", "AI 想要执行：${toolLabel(lang, approval.toolName)}"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    approval.preview.forEach { line ->
+                        Text("· $line", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 1.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingApproval = null
+                    approval.deferred.complete(true)
+                }) { Text(tr(lang, "Allow", "允许")) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingApproval = null
+                    approval.deferred.complete(false)
+                }) { Text(tr(lang, "Cancel", "取消")) }
+            },
+        )
+    }
+
     if (showAttachMenu) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -946,7 +1365,16 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                     showAttachMenu = false
                     runCatching { imagePicker.launch("image/*") }.onFailure { error = tr(lang, "Cannot open the image picker", "无法打开图片选择器") }
                 }
-                Spacer(Modifier.height(6.dp))
+                AttachRow(R.drawable.ic_ai_camera, tr(lang, "Camera", "拍照")) {
+                    showAttachMenu = false
+                    runCatching {
+                        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+                        val file = java.io.File(dir, "ai_capture.jpg").apply { createNewFile() }
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        captureUri = uri
+                        cameraLauncher.launch(uri)
+                    }.onFailure { error = tr(lang, "Camera is not available", "无法打开相机") }
+                }
                 AttachRow(R.drawable.ic_ai_file, tr(lang, "File", "文件")) {
                     showAttachMenu = false
                     runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure { error = tr(lang, "Cannot open the file picker", "无法打开文件选择器") }
@@ -958,6 +1386,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
 
     if (showHistory) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val filteredConversations = conversations
+            .filter { c ->
+                historyQuery.isBlank() || c.title.contains(historyQuery, true) || c.messages.any {
+                    (it.display ?: it.content).contains(historyQuery, true)
+                }
+            }
+            .sortedWith(compareByDescending<AiConversation> { it.pinned }.thenByDescending { it.updatedAt })
         ModalBottomSheet(
             onDismissRequest = { showHistory = false },
             sheetState = sheetState,
@@ -969,34 +1404,46 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                     Text(tr(lang, "History", "历史对话"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = { newConversation(); showHistory = false }) { Text(tr(lang, "New chat", "新对话")) }
                 }
-                if (conversations.isEmpty()) {
-                    Text(tr(lang, "No conversations yet.", "还没有历史对话。"), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                OutlinedTextField(
+                    value = historyQuery,
+                    onValueChange = { historyQuery = it },
+                    placeholder = { Text(tr(lang, "Search conversations", "搜索历史对话")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(tokens.field),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                if (filteredConversations.isEmpty()) {
+                    Text(tr(lang, "No conversations found.", "没有找到相关对话。"), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 } else {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(conversations, key = { it.id }) { c ->
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(filteredConversations, key = { it.id }) { c ->
                             val active = c.id == currentId
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(tokens.card))
                                     .background(if (active) cs.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
-                                    .clickable {
-                                        switchConversation(c.id)
-                                        showHistory = false
-                                    }
+                                    .combinedClickable(
+                                        onClick = {
+                                            switchConversation(c.id)
+                                            showHistory = false
+                                        },
+                                        onLongClick = { conversationMenuTarget = c },
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        c.title.ifBlank { tr(lang, "Untitled", "未命名") },
+                                        (if (c.pinned) "📌 " else "") + c.title.ifBlank { tr(lang, "Untitled", "未命名") },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = cs.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        tr(lang, "${c.messages.size} messages", "${c.messages.size} 条消息"),
+                                        tr(lang, "${c.messages.size} messages · long-press for more", "${c.messages.size} 条消息 · 长按更多操作"),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = cs.onSurfaceVariant,
                                     )
@@ -1013,6 +1460,56 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    conversationMenuTarget?.let { target ->
+        var renameText by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { conversationMenuTarget = null },
+            title = { Text(tr(lang, "Conversation", "对话操作")) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = { Text(tr(lang, "Title", "标题")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(tokens.field),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = {
+                        val newTitle = renameText.trim().ifBlank { target.title }
+                        val idx = conversations.indexOfFirst { it.id == target.id }
+                        if (idx >= 0) conversations[idx] = conversations[idx].copy(title = newTitle)
+                        saveStoreConversations()
+                        conversationMenuTarget = null
+                    }) { Text(tr(lang, "Rename", "重命名")) }
+                    TextButton(onClick = {
+                        val idx = conversations.indexOfFirst { it.id == target.id }
+                        if (idx >= 0) conversations[idx] = conversations[idx].copy(pinned = !conversations[idx].pinned)
+                        saveStoreConversations()
+                        conversationMenuTarget = null
+                    }) { Text(if (target.pinned) tr(lang, "Unpin", "取消置顶") else tr(lang, "Pin to top", "置顶")) }
+                    TextButton(onClick = {
+                        val md = conversationMarkdown(target)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, target.title)
+                            putExtra(Intent.EXTRA_TEXT, md)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, tr(lang, "Share conversation", "导出 / 分享对话"))) }
+                            .onFailure { error = tr(lang, "No app available to share", "没有可用的分享应用") }
+                        conversationMenuTarget = null
+                    }) { Text(tr(lang, "Export / share", "导出 / 分享")) }
+                    TextButton(onClick = {
+                        deleteConversation(target.id)
+                        conversationMenuTarget = null
+                    }) { Text(tr(lang, "Delete", "删除"), color = cs.error) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { conversationMenuTarget = null }) { Text(tr(lang, "Close", "关闭")) } },
+        )
     }
 }
 
@@ -1059,7 +1556,13 @@ private fun AttachRow(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AiBubble(msg: AiMessage, showCursor: Boolean, onOpenGraph: (String) -> Unit, lang: Lang) {
+private fun AiBubble(
+    msg: AiMessage,
+    showCursor: Boolean,
+    onOpenGraph: (List<String>) -> Unit,
+    onSpeak: (String) -> Unit,
+    lang: Lang,
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val isUser = msg.role == "user"
@@ -1093,11 +1596,7 @@ private fun AiBubble(msg: AiMessage, showCursor: Boolean, onOpenGraph: (String) 
                 }
                 if (reasoningOpen) {
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        reasoningText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
+                    Text(reasoningText, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1116,17 +1615,26 @@ private fun AiBubble(msg: AiMessage, showCursor: Boolean, onOpenGraph: (String) 
                     color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
                 )
             }
+            if (!isUser && shown.isNotBlank()) {
+                TextButton(onClick = { onSpeak(shown) }) {
+                    Text(tr(lang, "Read aloud", "朗读"), style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
-        msg.graph?.let { expr ->
+        if (msg.graphs.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            AiGraphCard(expr, lang, onOpenGraph, tokens)
+            AiGraphCard(msg.graphs, lang, onOpenGraph, tokens)
         }
     }
 }
 
 @Composable
-private fun AiGraphCard(expression: String, lang: Lang, onOpenGraph: (String) -> Unit, tokens: StyleTokens) {
+private fun AiGraphCard(graphs: List<String>, lang: Lang, onOpenGraph: (List<String>) -> Unit, tokens: StyleTokens) {
     val cs = MaterialTheme.colorScheme
+    val colors = listOf(
+        cs.primary, cs.secondary, cs.tertiary, cs.error,
+        Color(0xFF6A1B9A), Color(0xFF00838F), Color(0xFF8D6E63), Color(0xFF2E7D32),
+    )
     Column(
         Modifier
             .widthIn(max = 330.dp)
@@ -1134,13 +1642,20 @@ private fun AiGraphCard(expression: String, lang: Lang, onOpenGraph: (String) ->
             .background(cs.surface)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text(
-            "y = $expression",
-            style = MaterialTheme.typography.labelLarge,
-            color = cs.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        graphs.forEachIndexed { i, expr ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(colors[i % colors.size]))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "y = $expr",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val w = size.width
@@ -1153,35 +1668,143 @@ private fun AiGraphCard(expression: String, lang: Lang, onOpenGraph: (String) ->
             val sy = (h / 2f / yRange).toFloat()
             drawLine(cs.outlineVariant, Offset(0f, cy), Offset(w, cy), 1.5f)
             drawLine(cs.outlineVariant, Offset(cx, 0f), Offset(cx, h), 1.5f)
-            val path = Path()
-            var started = false
-            var px = 0f
-            while (px <= w) {
-                val wx = (px - cx) / sx
-                val y = evalFunction(expression, wx.toDouble())
-                if (y == null || y.isNaN() || y.isInfinite()) {
-                    started = false
-                } else {
-                    val py = cy - (y * sy).toFloat()
-                    if (py > -h && py < h * 2) {
-                        if (!started) {
-                            path.moveTo(px, py)
-                            started = true
-                        } else {
-                            path.lineTo(px, py)
-                        }
-                    } else {
+            graphs.forEachIndexed { gi, expression ->
+                val path = Path()
+                var started = false
+                var px = 0f
+                while (px <= w) {
+                    val wx = (px - cx) / sx
+                    val y = evalFunction(expression, wx.toDouble())
+                    if (y == null || y.isNaN() || y.isInfinite()) {
                         started = false
+                    } else {
+                        val py = cy - (y * sy).toFloat()
+                        if (py > -h && py < h * 2) {
+                            if (!started) {
+                                path.moveTo(px, py)
+                                started = true
+                            } else {
+                                path.lineTo(px, py)
+                            }
+                        } else {
+                            started = false
+                        }
                     }
+                    px += 2f
                 }
-                px += 2f
+                drawPath(
+                    path,
+                    color = colors[gi % colors.size],
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                )
             }
-            drawPath(path, color = cs.primary, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr(lang, "Function graph", "函数图像"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-            TextButton(onClick = { onOpenGraph(expression) }) { Text(tr(lang, "Open graph", "打开图像")) }
+            TextButton(onClick = { onOpenGraph(graphs) }) { Text(tr(lang, "Open graph", "打开图像")) }
         }
+    }
+}
+
+private suspend fun fetchModelIds(baseUrl: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+    val url = URL(baseUrl.trim().trimEnd('/') + "/models")
+    val conn = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 30_000
+        setRequestProperty("Accept", "application/json")
+        if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+        setRequestProperty("User-Agent", "LumenCalcAI/10.3.0")
+    }
+    try {
+        val code = conn.responseCode
+        if (code !in 200..299) throw IOException("HTTP $code")
+        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val obj = JSONObject(body)
+        val arr = obj.optJSONArray("data") ?: obj.optJSONArray("models") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            o.optString("id").ifBlank { o.optString("name") }.takeIf { it.isNotBlank() }
+        }.distinct()
+    } finally {
+        runCatching { conn.disconnect() }
+    }
+}
+
+@Composable
+private fun AiToolsScreen(
+    lang: Lang,
+    store: AiStore,
+    confirmWrites: Boolean,
+    onConfirmWritesChange: (Boolean) -> Unit,
+    privacyMode: Boolean,
+    onPrivacyChange: (Boolean) -> Unit,
+    toolVersion: Int,
+    onToolChanged: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val _v = toolVersion
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
+            Spacer(Modifier.width(4.dp))
+            Text(tr(lang, "Tools & permissions", "工具与权限"), style = MaterialTheme.typography.headlineMedium)
+        }
+        Spacer(Modifier.height(10.dp))
+        val cardShape = RoundedCornerShape(tokens.card)
+        Row(
+            Modifier.fillMaxWidth().clip(cardShape).background(cs.surfaceVariant.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(tr(lang, "Confirm before AI writes", "写操作前确认"), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                Text(tr(lang, "Ask before creating or editing words, to-dos, events or notes.", "AI 创建或修改单词、待办、纪念日、便利贴前先弹窗确认。"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Switch(checked = confirmWrites, onCheckedChange = onConfirmWritesChange)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(cardShape).background(cs.surfaceVariant.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(tr(lang, "Privacy mode", "隐私模式"), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                Text(tr(lang, "Do not save conversations to storage (clears saved history now).", "不保存对话到本机（开启后立即清空已保存的历史对话）。"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Switch(checked = privacyMode, onCheckedChange = onPrivacyChange)
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(tr(lang, "Allowed tools", "允许 AI 使用的工具"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        ALL_AI_TOOLS.forEach { name ->
+            val enabled = store.toolEnabled(name)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(cardShape).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(toolLabel(lang, name), style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                    Text(toolDescription(lang, name), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { on ->
+                        store.setToolEnabled(name, on)
+                        onToolChanged()
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            tr(lang, "API keys are encrypted with Android Keystore. Conversation text and attachments are sent only to the provider you choose.", "API Key 使用 Android Keystore 加密保存；对话与附件只会发送到你选择的提供方。"),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1266,6 +1889,9 @@ private fun AiProviderEditScreen(
     var modelsText by remember { mutableStateOf((initial?.models ?: listOf(DEFAULT_MODEL)).joinToString("\n")) }
     var model by remember { mutableStateOf(initial?.model ?: DEFAULT_MODEL) }
     var compat by remember { mutableStateOf(initial?.compatMode ?: false) }
+    val scope = rememberCoroutineScope()
+    var fetching by remember { mutableStateOf(false) }
+    var fetchStatus by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
@@ -1375,6 +2001,36 @@ private fun AiProviderEditScreen(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = {
+                    if (!fetching) {
+                        fetching = true
+                        fetchStatus = null
+                        scope.launch {
+                            runCatching { fetchModelIds(baseUrl.trim(), apiKey.trim()) }
+                                .onSuccess { ids ->
+                                    if (ids.isNotEmpty()) {
+                                        modelsText = ids.joinToString("\n")
+                                        if (model.isBlank() || model !in ids) model = ids.first()
+                                        fetchStatus = tr(lang, "Fetched ${ids.size} models", "已获取 ${ids.size} 个模型")
+                                    } else {
+                                        fetchStatus = tr(lang, "No models returned by this endpoint", "该接口没有返回模型列表")
+                                    }
+                                }
+                                .onFailure { e ->
+                                    fetchStatus = tr(lang, "Failed: ${e.message ?: "network error"}", "获取失败：${e.message ?: "网络错误"}")
+                                }
+                            fetching = false
+                        }
+                    }
+                },
+                enabled = !fetching,
+            ) { Text(if (fetching) tr(lang, "Checking…", "检测中…") else tr(lang, "Test & fetch models", "测试连接并获取模型列表")) }
+            fetchStatus?.let { status ->
+                Text(status, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
         Text(
             tr(lang, "Tip: use https for public services; http:// works for local Ollama / LM Studio.", "提示：公网服务请用 https；本地 Ollama / LM Studio 可用 http://。"),
             style = MaterialTheme.typography.bodySmall,
@@ -1450,7 +2106,7 @@ private fun readUpTo(stream: java.io.InputStream, limit: Int): ByteArray {
     return out.toByteArray()
 }
 
-private fun prepareAiAttachment(context: Context, uri: Uri, preferImage: Boolean): AiAttachment? {
+private suspend fun prepareAiAttachment(context: Context, uri: Uri, preferImage: Boolean): AiAttachment? {
     val name = queryDisplayName(context, uri)
     val mime = (context.contentResolver.getType(uri) ?: "").lowercase()
     val size = querySize(context, uri)
@@ -1460,7 +2116,15 @@ private fun prepareAiAttachment(context: Context, uri: Uri, preferImage: Boolean
     return readTextAttachment(context, uri, name, mime, size)
 }
 
-private fun prepareAiImage(context: Context, uri: Uri, name: String, size: Long): AiAttachment? = runCatching {
+private suspend fun ocrBitmapText(bitmap: Bitmap): String? = suspendCancellableCoroutine { cont ->
+    Ocr.recognizeBitmap(
+        bitmap,
+        onText = { text -> if (cont.isActive) cont.resume(text) },
+        onError = { if (cont.isActive) cont.resume(null) },
+    )
+}
+
+private suspend fun prepareAiImage(context: Context, uri: Uri, name: String, size: Long): AiAttachment? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -1469,6 +2133,7 @@ private fun prepareAiImage(context: Context, uri: Uri, name: String, size: Long)
     while (maxDim / sample > 1600) sample *= 2
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val ocr = runCatching { ocrBitmapText(bmp) }.getOrNull()?.trim()?.ifBlank { null }
     val out = ByteArrayOutputStream()
     bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
     var bytes = out.toByteArray()
@@ -1479,7 +2144,7 @@ private fun prepareAiImage(context: Context, uri: Uri, name: String, size: Long)
     }
     bmp.recycle()
     val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-    AiAttachment(name = name, mime = "image/jpeg", size = bytes.size.toLong(), kind = 0, imageDataUrl = dataUrl)
+    AiAttachment(name = name, mime = "image/jpeg", size = bytes.size.toLong(), kind = 0, imageDataUrl = dataUrl, ocrText = ocr)
 }.getOrNull()
 
 private fun readTextAttachment(context: Context, uri: Uri, name: String, mime: String, size: Long): AiAttachment? {
@@ -1537,13 +2202,26 @@ private fun extractDocxText(context: Context, uri: Uri): String? = runCatching {
 
 private data class ToolOutcome(val summary: String, val json: String, val graph: String? = null)
 
-private fun executeAiTool(context: Context, lang: Lang, name: String, argsJson: String): ToolOutcome {
+private fun sameDayAi(a: Long, b: Long): Boolean {
+    val ca = Calendar.getInstance().apply { timeInMillis = a }
+    val cb = Calendar.getInstance().apply { timeInMillis = b }
+    return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun executeAiTool(
+    context: Context,
+    lang: Lang,
+    name: String,
+    argsJson: String,
+    onUndo: (AiUndo) -> Unit = {},
+): ToolOutcome {
     return runCatching {
         val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
         when (name) {
             "create_vocabulary" -> {
                 val store = VocabStore(context)
-                val words = store.load().toMutableList()
+                val before = store.load()
+                val words = before.toMutableList()
                 var nextId = (words.maxOfOrNull { it.id } ?: 0L) + 1L
                 val arr = args.optJSONArray("words") ?: JSONArray()
                 var added = 0
@@ -1555,17 +2233,21 @@ private fun executeAiTool(context: Context, lang: Lang, name: String, argsJson: 
                     val m = o.optString("meaning").trim()
                     val pos = o.optString("pos").trim()
                     val tag = o.optString("tag").trim()
+                    val example = o.optString("example").trim()
                     if (w.isBlank() || m.isBlank()) continue
                     val dup = words.any { it.word.equals(w, true) && it.tag.equals(tag, true) }
                     if (dup) {
                         skipped++
                         continue
                     }
-                    words.add(VocabWord(id = nextId++, word = w, meaning = m, pos = pos, tag = tag))
+                    words.add(VocabWord(id = nextId++, word = w, meaning = m, pos = pos, example = example, tag = tag))
                     added++
                     if (tag.isNotBlank()) groups.add(tag)
                 }
-                store.save(words)
+                if (added > 0) {
+                    store.save(words)
+                    onUndo(AiUndo.Vocab(before))
+                }
                 val summary = tr(
                     lang,
                     "Vocabulary: added $added, skipped $skipped${if (groups.isNotEmpty()) " (${groups.joinToString(", ")})" else ""}",
@@ -1576,32 +2258,200 @@ private fun executeAiTool(context: Context, lang: Lang, name: String, argsJson: 
             }
             "create_todos" -> {
                 val store = TodoStore(context)
-                val items = store.load().toMutableList()
+                val before = store.load()
+                val items = before.toMutableList()
                 var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
                 val arr = args.optJSONArray("items") ?: JSONArray()
                 var added = 0
                 var skipped = 0
                 for (i in 0 until arr.length()) {
-                    val title = when (val el = arr.opt(i)) {
-                        is JSONObject -> el.optString("title").ifBlank { el.optString("text") }
-                        is String -> el
+                    val text = when (val el = arr.opt(i)) {
+                        is JSONObject -> {
+                            val title = el.optString("title").ifBlank { el.optString("text") }.trim()
+                            val subs = el.optJSONArray("subtasks")
+                            val subLines = if (subs != null) (0 until subs.length()).map { subs.optString(it).trim() }.filter { it.isNotEmpty() } else emptyList()
+                            if (title.isBlank()) "" else (listOf(title) + subLines.map { "  · $it" }).joinToString("\n")
+                        }
+                        is String -> el.trim()
                         else -> ""
-                    }.trim()
-                    if (title.isBlank()) continue
-                    if (items.any { !it.done && it.text.equals(title, true) }) {
+                    }
+                    if (text.isBlank()) continue
+                    if (items.any { !it.done && it.text.equals(text, true) }) {
                         skipped++
                         continue
                     }
-                    items.add(0, TodoItem(id = nextId++, text = title))
+                    items.add(0, TodoItem(id = nextId++, text = text))
                     added++
                 }
-                store.save(items)
+                if (added > 0) {
+                    store.save(items)
+                    onUndo(AiUndo.Todos(before))
+                }
                 val summary = tr(lang, "To-do: added $added, skipped $skipped", "待办：新增 $added 项，跳过 $skipped 项")
                 ToolOutcome(summary, JSONObject().put("added", added).put("skipped", skipped).toString())
+            }
+            "update_vocabulary_word" -> {
+                val store = VocabStore(context)
+                val before = store.load()
+                val word = args.optString("word").trim()
+                val tag = args.optString("tag").trim()
+                val meaning = args.optString("meaning").trim()
+                val pos = args.optString("pos").trim()
+                val example = args.optString("example").trim()
+                var updated = 0
+                if (word.isNotBlank() && (meaning.isNotBlank() || pos.isNotBlank() || example.isNotBlank())) {
+                    val list = before.map { w ->
+                        if (w.word.equals(word, true) && (tag.isBlank() || w.tag.equals(tag, true))) {
+                            updated++
+                            w.copy(
+                                meaning = meaning.ifBlank { w.meaning },
+                                pos = pos.ifBlank { w.pos },
+                                example = example.ifBlank { w.example },
+                            )
+                        } else w
+                    }
+                    if (updated > 0) {
+                        store.save(list)
+                        onUndo(AiUndo.Vocab(before))
+                    }
+                }
+                val summary = tr(lang, "Updated $updated word(s): $word", "已更新 $updated 个单词：$word")
+                ToolOutcome(summary, JSONObject().put("updated", updated).toString())
+            }
+            "get_vocabulary" -> {
+                val all = VocabStore(context).load()
+                val filter = args.optString("filter", "all").trim().lowercase()
+                val tag = args.optString("tag").trim()
+                val limit = args.optInt("limit", 60).coerceIn(1, 200)
+                val now = System.currentTimeMillis()
+                val filtered = all.filter { w ->
+                    (tag.isBlank() || w.tag.equals(tag, true)) && when (filter) {
+                        "due" -> w.dueAt <= now
+                        "wrong" -> w.lapses > 0
+                        "flagged", "favorite", "favourite" -> w.flagged
+                        "new" -> w.reps == 0
+                        else -> true
+                    }
+                }
+                val arr = JSONArray()
+                filtered.take(limit).forEach { w ->
+                    arr.put(
+                        JSONObject().put("word", w.word).put("meaning", w.meaning).put("pos", w.pos)
+                            .put("tag", w.tag).put("example", w.example).put("reps", w.reps)
+                            .put("lapses", w.lapses).put("intervalDays", w.intervalDays)
+                            .put("due", w.dueAt <= now).put("flagged", w.flagged)
+                    )
+                }
+                val summary = tr(lang, "Read ${filtered.size} words (showing ${arr.length()})", "读取了 ${filtered.size} 个单词（返回 ${arr.length()} 个）")
+                ToolOutcome(summary, JSONObject().put("total", filtered.size).put("words", arr).toString())
+            }
+            "get_todos" -> {
+                val all = TodoStore(context).load()
+                val arr = JSONArray()
+                all.forEach { t ->
+                    arr.put(
+                        JSONObject().put("text", t.text).put("done", t.done)
+                            .put("focusMinutes", t.focusMinutes)
+                            .put("completedToday", t.done && t.completedAt > 0L && sameDayAi(t.completedAt, System.currentTimeMillis()))
+                    )
+                }
+                ToolOutcome(tr(lang, "Read ${all.size} to-do items", "读取了 ${all.size} 项待办"), JSONObject().put("items", arr).toString())
+            }
+            "get_stats" -> {
+                val focusSp = context.getSharedPreferences("lumen_focus", Context.MODE_PRIVATE)
+                val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+                val pomos = if (focusSp.getString("todayDate", "") == today) focusSp.getInt("todayCount", 0) else 0
+                val focusMin = if (focusSp.getString("focusDate", "") == today) focusSp.getInt("todayFocusMinutes", 0) else 0
+                val vocab = VocabStore(context)
+                val words = vocab.load()
+                val todos = TodoStore(context).load()
+                val doneToday = todos.count { it.done && it.completedAt > 0L && sameDayAi(it.completedAt, System.currentTimeMillis()) }
+                val stats = JSONObject()
+                    .put("pomodorosToday", pomos)
+                    .put("focusMinutesToday", focusMin)
+                    .put("wordsReviewedToday", vocab.todayCount())
+                    .put("totalWords", words.size)
+                    .put("dueWords", words.count { it.dueAt <= System.currentTimeMillis() })
+                    .put("wrongWords", words.count { it.lapses > 0 })
+                    .put("todosActive", todos.count { !it.done })
+                    .put("todosDoneToday", doneToday)
+                ToolOutcome(
+                    tr(lang, "Stats: $pomos pomodoros, ${focusMin}m focus, today reviewed ${vocab.todayCount()} words, $doneToday tasks done", "统计：番茄 $pomos 个、专注 $focusMin 分钟、今日复习 ${vocab.todayCount()} 词、完成待办 $doneToday 项"),
+                    stats.toString(),
+                )
+            }
+            "create_event" -> {
+                val title = args.optString("title").trim()
+                val date = args.optString("date").trim()
+                val valid = Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(date) && runCatching {
+                    java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(date)
+                }.getOrNull() != null
+                if (title.isBlank() || !valid) {
+                    ToolOutcome(tr(lang, "Event: invalid title or date (use YYYY-MM-DD)", "纪念日：标题或日期无效（请用 YYYY-MM-DD）"), JSONObject().put("ok", false).put("error", "invalid title or date").toString())
+                } else {
+                    val store = EventStore(context)
+                    val before = store.load()
+                    if (before.any { it.title.equals(title, true) && it.date == date }) {
+                        ToolOutcome(tr(lang, "Event already exists: $title", "纪念日已存在：$title"), JSONObject().put("ok", true).put("duplicate", true).toString())
+                    } else {
+                        val id = (before.maxOfOrNull { it.id } ?: 0L) + 1L
+                        val list = before + CountdownEvent(id, title, date)
+                        store.save(list)
+                        EventWidgetProvider.refresh(context)
+                        onUndo(AiUndo.Events(before))
+                        ToolOutcome(tr(lang, "Event created: $title ($date)", "已创建纪念日：$title（$date）"), JSONObject().put("ok", true).put("title", title).put("date", date).toString())
+                    }
+                }
+            }
+            "convert_unit" -> {
+                val catKey = args.optString("category").trim()
+                val fromKey = args.optString("from").trim()
+                val toKey = args.optString("to").trim()
+                val value = args.optDouble("value", Double.NaN)
+                val cat = UNIT_CATEGORIES.firstOrNull { it.id.equals(catKey, true) || it.en.equals(catKey, true) || it.zh == catKey }
+                fun findUnit(c: UnitCategory, key: String) = c.units.indexOfFirst { it.id.equals(key, true) || it.en.equals(key, true) || it.zh == key }
+                if (cat == null || value.isNaN()) {
+                    ToolOutcome(tr(lang, "Unit conversion: unknown category or value", "单位换算：未知类别或数值无效"), JSONObject().put("ok", false).put("error", "unknown category or value").toString())
+                } else {
+                    val fi = findUnit(cat, fromKey)
+                    val ti = findUnit(cat, toKey)
+                    if (fi < 0 || ti < 0) {
+                        ToolOutcome(tr(lang, "Unit conversion: unknown unit ($fromKey → $toKey)", "单位换算：未知单位（$fromKey → $toKey）"), JSONObject().put("ok", false).put("error", "unknown unit").toString())
+                    } else {
+                        val v = convertUnit(cat, fi, ti, value)
+                        val formatted = CalcEngine.format(v)
+                        ToolOutcome(
+                            tr(lang, "Converted: $value ${cat.units[fi].en} = $formatted ${cat.units[ti].en}", "已换算：$value ${cat.units[fi].en} = $formatted ${cat.units[ti].en}"),
+                            JSONObject().put("ok", true).put("result", formatted).put("unit", cat.units[ti].en).toString(),
+                        )
+                    }
+                }
+            }
+            "date_calc" -> {
+                val expr = args.optString("expression").trim()
+                val res = runCatching { TextCalc.evaluateLines(expr).firstOrNull { it.isNotBlank() } }.getOrNull()
+                if (res == null || res == "?") {
+                    ToolOutcome(tr(lang, "Date calculation failed: $expr", "日期计算失败：$expr"), JSONObject().put("ok", false).put("error", "invalid expression").toString())
+                } else {
+                    ToolOutcome(tr(lang, "Date: $res", "日期结果：$res"), JSONObject().put("ok", true).put("result", res).toString())
+                }
+            }
+            "create_sticky_note" -> {
+                val text = args.optString("text").trim()
+                if (text.isBlank()) {
+                    ToolOutcome(tr(lang, "Sticky note: empty text", "便利贴：内容为空"), JSONObject().put("ok", false).put("error", "empty").toString())
+                } else {
+                    val store = ScratchStore(context)
+                    val notes = store.loadNotes().toMutableList()
+                    notes.add(StickyNote(60f, 80f, text))
+                    store.saveNotes(notes)
+                    ToolOutcome(tr(lang, "Sticky note added to scratchpad: ${text.take(30)}", "已在草稿纸添加便利贴：${text.take(30)}"), JSONObject().put("ok", true).toString())
+                }
             }
             "plot_function" -> {
                 val raw = args.optString("expression").trim()
                 val expr = raw.removePrefix("y=").removePrefix("y =").trim()
+                    .replace('[', '(').replace(']', ')').replace('{', '(').replace('}', ')')
                 val ok = expr.isNotBlank() && listOf(0.0, 1.0, -1.0, 2.0, 0.5).any { x ->
                     evalFunction(expr, x)?.let { !it.isNaN() && !it.isInfinite() } == true
                 }
@@ -1635,37 +2485,48 @@ private fun executeAiTool(context: Context, lang: Lang, name: String, argsJson: 
     }
 }
 
-private fun aiToolsJson(): JSONArray {
-    val tools = JSONArray()
-    tools.put(
-        JSONObject(
-            """{"type":"function","function":{"name":"create_vocabulary","description":"Create English words in the app's vocabulary trainer. Use when the user sends a word list (text or image). Put the part of speech in pos (e.g. n., v., adj.) and the unit/deck in tag (e.g. Unit1, Unit2). Skip words that already exist in the same tag.","parameters":{"type":"object","properties":{"words":{"type":"array","items":{"type":"object","properties":{"word":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"tag":{"type":"string"}},"required":["word","meaning"]}}},"required":["words"]}}}"""
-        )
+private fun aiToolsJson(enabled: Set<String>): JSONArray {
+    val defs = linkedMapOf<String, JSONObject>()
+    defs["create_vocabulary"] = JSONObject(
+        """{"type":"function","function":{"name":"create_vocabulary","description":"Create English words in the app's vocabulary trainer. Use when the user sends a word list (text or image). Put the part of speech in pos (e.g. n., v., adj.) and the unit/deck in tag (e.g. Unit1, Unit2). Optional example is an example sentence or memory tip. Skip words that already exist in the same tag.","parameters":{"type":"object","properties":{"words":{"type":"array","items":{"type":"object","properties":{"word":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"tag":{"type":"string"},"example":{"type":"string"}},"required":["word","meaning"]}}},"required":["words"]}}}"""
     )
-    tools.put(
-        JSONObject(
-            """{"type":"function","function":{"name":"create_todos","description":"Create to-do items in the app's to-do list. Use when the user sends a homework sheet or task list. Each item is a short, clear task title.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"string"}}},"required":["items"]}}}"""
-        )
+    defs["create_todos"] = JSONObject(
+        """{"type":"function","function":{"name":"create_todos","description":"Create to-do items in the app's to-do list. Use when the user sends a homework sheet or task list. Each item has a short title and optional subtasks; subtasks are stored as indented lines inside the item.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"subtasks":{"type":"array","items":{"type":"string"}}},"required":["title"]}}},"required":["items"]}}}"""
     )
-    tools.put(
-        JSONObject(
-            """{"type":"function","function":{"name":"plot_function","description":"Plot a single-variable function on the app's function graph. Use x as the variable, e.g. x^2 or sin(x).","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
-        )
+    defs["update_vocabulary_word"] = JSONObject(
+        """{"type":"function","function":{"name":"update_vocabulary_word","description":"Update an existing vocabulary word's meaning, part of speech or example/memory tip. Find the word by word (and optional tag).","parameters":{"type":"object","properties":{"word":{"type":"string"},"tag":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"example":{"type":"string"}},"required":["word"]}}}"""
     )
-    tools.put(
-        JSONObject(
-            """{"type":"function","function":{"name":"calculate","description":"Evaluate an arithmetic expression using the app's calculator.","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
-        )
+    defs["get_vocabulary"] = JSONObject(
+        """{"type":"function","function":{"name":"get_vocabulary","description":"Read vocabulary words from the app. filter: all | due | wrong | flagged | new; optional tag (unit); optional limit (default 60).","parameters":{"type":"object","properties":{"filter":{"type":"string"},"tag":{"type":"string"},"limit":{"type":"integer"}}}}"""
     )
-    return tools
+    defs["get_todos"] = JSONObject(
+        """{"type":"function","function":{"name":"get_todos","description":"Read the app's to-do list.","parameters":{"type":"object","properties":{}}}}"""
+    )
+    defs["get_stats"] = JSONObject(
+        """{"type":"function","function":{"name":"get_stats","description":"Read today's study statistics: pomodoros, focus minutes, words reviewed, total/due/wrong words and to-do counts.","parameters":{"type":"object","properties":{}}}}"""
+    )
+    defs["plot_function"] = JSONObject(
+        """{"type":"function","function":{"name":"plot_function","description":"Plot one curve on the app's function graph. Use x as the variable, parentheses (not square brackets), and supported functions sin, cos, tan, log, ln, sqrt, abs. To draw multiple curves (e.g. a heart), call this tool once per curve; all calls in one turn are shown together in different colours.","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
+    )
+    defs["calculate"] = JSONObject(
+        """{"type":"function","function":{"name":"calculate","description":"Evaluate an arithmetic expression using the app's calculator.","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
+    )
+    defs["create_event"] = JSONObject(
+        """{"type":"function","function":{"name":"create_event","description":"Create an anniversary / event countdown in the Clock tab. Date format YYYY-MM-DD.","parameters":{"type":"object","properties":{"title":{"type":"string"},"date":{"type":"string"}},"required":["title","date"]}}}"""
+    )
+    defs["convert_unit"] = JSONObject(
+        """{"type":"function","function":{"name":"convert_unit","description":"Convert units in category length / area / volume / mass / temp / data. Example: category=length, from=cm, to=in, value=12.5.","parameters":{"type":"object","properties":{"category":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"value":{"type":"number"}},"required":["category","from","to","value"]}}}"""
+    )
+    defs["date_calc"] = JSONObject(
+        """{"type":"function","function":{"name":"date_calc","description":"Date calculation. expression examples: 'today + 30 days', 'days until 2026-12-31'.","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
+    )
+    defs["create_sticky_note"] = JSONObject(
+        """{"type":"function","function":{"name":"create_sticky_note","description":"Add a sticky note with the given text to the scratchpad.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}}"""
+    )
+    val out = JSONArray()
+    defs.forEach { (name, obj) -> if (name in enabled) out.put(obj) }
+    return out
 }
-
-/* ------------------------------------------------------------------ */
-/*  OpenAI-compatible HTTP (streaming, tools)                           */
-/* ------------------------------------------------------------------ */
-
-private data class ToolCallData(val id: String, val name: String, val arguments: String)
-private data class StreamResult(val content: String, val toolCalls: List<ToolCallData>)
 
 private fun buildTranscript(
     model: String,
@@ -1673,14 +2534,29 @@ private fun buildTranscript(
     imageDataUrl: String?,
     compatMode: Boolean,
 ): MutableList<JSONObject> {
-    val list = mutableListOf<JSONObject>()
-    if (DEFAULT_SYSTEM.isNotBlank()) {
-        list.add(JSONObject().put("role", if (compatMode) "user" else "system").put("content", DEFAULT_SYSTEM))
+    var trimmed = history
+    val totalChars = history.sumOf { it.content.length + (it.display ?: "").length }
+    if (totalChars > 60_000 && history.size > 2) {
+        val kept = mutableListOf<AiMessage>()
+        var sum = 0
+        for (m in history.asReversed()) {
+            val len = m.content.length + (m.display ?: "").length
+            if (kept.isNotEmpty() && sum + len > 60_000) break
+            kept.add(m)
+            sum += len
+        }
+        trimmed = kept.asReversed()
     }
-    val lastIndex = history.indexOfLast { it.role == "user" }
-    history.forEachIndexed { index, m ->
-        if (m.content.isBlank() && !(imageDataUrl != null && index == lastIndex)) return@forEachIndexed
-        val content: Any = if (imageDataUrl != null && index == lastIndex) {
+    val list = mutableListOf<JSONObject>()
+    val systemContent = DEFAULT_SYSTEM + if (trimmed.size != history.size) "\n(Note: earlier messages were omitted because the conversation is long.)" else ""
+    if (systemContent.isNotBlank()) {
+        list.add(JSONObject().put("role", if (compatMode) "user" else "system").put("content", systemContent))
+    }
+    val lastIndex = trimmed.indexOfLast { it.role == "user" }
+    trimmed.forEachIndexed { index, m ->
+        val withImage = imageDataUrl != null && index == lastIndex
+        if (m.content.isBlank() && !withImage) return@forEachIndexed
+        val content: Any = if (withImage) {
             JSONArray()
                 .put(JSONObject().put("type", "text").put("text", m.display ?: m.content))
                 .put(
@@ -1696,7 +2572,7 @@ private fun buildTranscript(
     return list
 }
 
-private fun buildAiPayload(model: String, transcript: List<JSONObject>, tools: Boolean, reasoning: String): JSONObject {
+private fun buildAiPayload(model: String, transcript: List<JSONObject>, enabledTools: Set<String>, reasoning: String): JSONObject {
     val arr = JSONArray()
     transcript.forEach { arr.put(it) }
     val payload = JSONObject()
@@ -1704,12 +2580,16 @@ private fun buildAiPayload(model: String, transcript: List<JSONObject>, tools: B
         .put("messages", arr)
         .put("stream", true)
         .put("temperature", 0.7)
-    if (tools) payload.put("tools", aiToolsJson())
+    val tools = aiToolsJson(enabledTools)
+    if (tools.length() > 0) payload.put("tools", tools)
     if (reasoning == "low" || reasoning == "medium" || reasoning == "high") {
         payload.put("reasoning_effort", reasoning)
     }
     return payload
 }
+
+private data class ToolCallData(val id: String, val name: String, val arguments: String)
+private data class StreamResult(val content: String, val toolCalls: List<ToolCallData>)
 
 private fun jsonError(body: String): String = runCatching {
     val obj = JSONObject(body)

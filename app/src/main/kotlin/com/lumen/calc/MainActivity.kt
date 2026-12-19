@@ -11,8 +11,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val initialTab = intent?.getStringExtra("tab")
         val initialSci = intent?.getBooleanExtra("sci", false) ?: false
+        val initialAutostart = intent?.getBooleanExtra("autostart", false) ?: false
         setContent {
-            LumenApp(initialTab = initialTab, initialScientific = initialSci)
+            LumenApp(
+                initialTab = initialTab,
+                initialScientific = initialSci,
+                initialAutostartPomodoro = initialAutostart,
+            )
         }
     }
 }

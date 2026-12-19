@@ -320,7 +320,7 @@ private fun parseCsv(text: String): List<Triple<String, String, String>> {
     return out
 }
 
-private class TtsHolder(context: Context) {
+internal class TtsHolder(context: Context) {
     var engine: TextToSpeech? = null
     var initFailed: Boolean = false
 
@@ -356,7 +356,7 @@ private class TtsHolder(context: Context) {
 }
 
 @Composable
-private fun rememberTtsHolder(): TtsHolder {
+internal fun rememberTtsHolder(): TtsHolder {
     val context = LocalContext.current
     val holder = remember { TtsHolder(context) }
     DisposableEffect(Unit) {
@@ -979,6 +979,21 @@ private fun ListPane(
             }
         }
     }
+    val dictationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            runCatching {
+                val sb = StringBuilder()
+                sb.append("Word,Meaning,POS,Deck\n")
+                VocabStore(context).load().forEach { w ->
+                    sb.append(csvEscape(w.word)).append(',')
+                        .append(csvEscape(w.meaning)).append(',')
+                        .append(csvEscape(w.pos)).append(',')
+                        .append(csvEscape(w.tag)).append('\n')
+                }
+                context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray()) }
+            }
+        }
+    }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -1026,6 +1041,9 @@ private fun ListPane(
                 }
                 TextButton(onClick = { runCatching { exportLauncher.launch("lumen-words.csv") } }) {
                     Text(tr(lang, "Export CSV", "导出 CSV"))
+                }
+                TextButton(onClick = { runCatching { dictationLauncher.launch("lumen-words-dictation.csv") } }) {
+                    Text(tr(lang, "Dictation", "听写导出"))
                 }
                 TextButton(onClick = { runCatching { apkgLauncher.launch(arrayOf("*/*")) } }) {
                     Text(tr(lang, "Anki .apkg", "Anki .apkg"))

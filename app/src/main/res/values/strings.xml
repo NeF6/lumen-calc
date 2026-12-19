@@ -10,4 +10,6 @@
     <string name="sc_clock_long">打开时钟 / 番茄钟</string>
     <string name="sc_todos">待办</string>
     <string name="sc_todos_long">打开待办清单</string>
+    <string name="sc_focus">开始专注</string>
+    <string name="sc_focus_long">开始番茄钟专注</string>
 </resources>

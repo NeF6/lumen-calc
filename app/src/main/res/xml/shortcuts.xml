@@ -66,4 +66,18 @@
             <extra android:name="tab" android:value="todos" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="focus"
+        android:enabled="true"
+        android:icon="@drawable/ic_timer"
+        android:shortcutShortLabel="@string/sc_focus"
+        android:shortcutLongLabel="@string/sc_focus_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="clock" />
+            <extra android:name="autostart" android:value="true" />
+        </intent>
+    </shortcut>
 </shortcuts>

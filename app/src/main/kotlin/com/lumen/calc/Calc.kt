@@ -410,6 +410,7 @@ fun evalFunction(exprRaw: String, x: Double): Double? {
     val cleaned = exprRaw.trim()
         .removePrefix("y=").removePrefix("y =").trim()
         .replace("×", "*").replace("÷", "/").replace("−", "-")
+        .replace('[', '(').replace(']', ')').replace('{', '(').replace('}', ')')
     val withX = Regex("(?<![A-Za-z0-9_])x(?![A-Za-z0-9_])").replace(cleaned) { "(" + x + ")" }
     return runCatching { CalcEngine.evaluate(withX, degrees = true) }.getOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,6 +86,7 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToLong
 import kotlin.math.sin
+import kotlin.math.max
 import kotlin.random.Random
 
 const val TIMER_CHANNEL = "lumen_timer"
@@ -117,9 +119,32 @@ private class FocusStore(context: Context) {
 
     fun todayCount(): Int = if (sp.getString("todayDate", "") == today()) sp.getInt("todayCount", 0) else 0
 
+    private fun dayKey(offset: Int): String {
+        val c = Calendar.getInstance()
+        c.add(Calendar.DAY_OF_YEAR, offset)
+        return dayFmt.format(c.time)
+    }
+
+    private fun logMap(key: String): MutableMap<String, Int> = runCatching {
+        val obj = JSONObject(sp.getString(key, "{}") ?: "{}")
+        val m = mutableMapOf<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) { val k = keys.next(); m[k] = obj.optInt(k, 0) }
+        m
+    }.getOrDefault(mutableMapOf())
+
+    private fun saveLogMap(key: String, map: Map<String, Int>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        sp.edit().putString(key, obj.toString()).apply()
+    }
+
     fun incrementToday(): Int {
         val n = todayCount() + 1
         sp.edit().putString("todayDate", today()).putInt("todayCount", n).apply()
+        val log = logMap("pomoLog")
+        log[today()] = n
+        saveLogMap("pomoLog", log)
         return n
     }
 
@@ -129,7 +154,20 @@ private class FocusStore(context: Context) {
     fun addFocusMinutes(minutes: Int): Int {
         val n = todayFocusMinutes() + minutes
         sp.edit().putString("focusDate", today()).putInt("todayFocusMinutes", n).apply()
+        val log = logMap("focusLog")
+        log[today()] = n
+        saveLogMap("focusLog", log)
         return n
+    }
+
+    fun last7Pomos(): List<Int> {
+        val log = logMap("pomoLog")
+        return (-6..0).map { log[dayKey(it)] ?: 0 }
+    }
+
+    fun last7Focus(): List<Int> {
+        val log = logMap("focusLog")
+        return (-6..0).map { log[dayKey(it)] ?: 0 }
     }
 }
 
@@ -207,13 +245,15 @@ internal class EventStore(context: Context) {
     }
 }
 
-private fun isToday(millis: Long): Boolean {
-    val a = Calendar.getInstance().apply { timeInMillis = millis }
-    val b = Calendar.getInstance()
-    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+private fun isToday(millis: Long): Boolean = sameDay(millis, System.currentTimeMillis())
+
+internal fun sameDay(a: Long, b: Long): Boolean {
+    val ca = Calendar.getInstance().apply { timeInMillis = a }
+    val cb = Calendar.getInstance().apply { timeInMillis = b }
+    return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
 }
 
-private fun parseEventDate(text: String): Calendar? = runCatching {
+internal fun parseEventDate(text: String): Calendar? = runCatching {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     val d = fmt.parse(text.trim()) ?: return null
     Calendar.getInstance().apply {
@@ -225,7 +265,7 @@ private fun parseEventDate(text: String): Calendar? = runCatching {
     }
 }.getOrNull()
 
-private fun daysUntil(target: Calendar): Long {
+internal fun daysUntil(target: Calendar): Long {
     val today = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
@@ -702,6 +742,7 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
         tr(lang, "Countdown", "倒计时"),
         tr(lang, "World", "世界时钟"),
         tr(lang, "Dates", "纪念日"),
+        tr(lang, "Stats", "统计"),
     )
 
     Column(
@@ -738,6 +779,7 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
             2 -> CountdownPanel(lang, state)
             3 -> WorldClockPanel(lang)
             4 -> EventsPanel(lang)
+            5 -> StatsPanel(lang)
             else -> PomodoroPanel(lang, state)
         }
         Spacer(Modifier.height(24.dp))
@@ -874,6 +916,88 @@ private fun StatCell(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, style = MaterialTheme.typography.titleLarge, color = cs.primary, maxLines = 1)
         Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+private fun StatsPanel(lang: Lang) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val context = LocalContext.current
+    val vocabStore = remember { VocabStore(context) }
+    val todoStore = remember { TodoStore(context) }
+    val focusStore = remember { FocusStore(context) }
+    val pomos = focusStore.last7Pomos()
+    val focusMins = focusStore.last7Focus()
+    val words = vocabStore.last7()
+    val todos = todoStore.load()
+    val dayStarts = (-6..0).map { off ->
+        Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, off)
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+    val todoDone = dayStarts.map { day -> todos.count { it.done && it.completedAt > 0L && sameDay(it.completedAt, day) } }
+    val fmt = remember(lang) { java.text.SimpleDateFormat("E", if (lang == Lang.ZH) Locale.CHINA else Locale.US) }
+    val labels = dayStarts.map { fmt.format(Date(it)) }
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            tr(lang, "Last 7 days", "近 7 天"),
+            style = MaterialTheme.typography.titleMedium,
+            color = cs.onSurface,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        StatsBars(tr(lang, "Pomodoros", "番茄数"), pomos, labels, tr(lang, "total", "合计"), lang, tokens)
+        Spacer(Modifier.height(8.dp))
+        StatsBars(tr(lang, "Focus minutes", "专注分钟"), focusMins, labels, tr(lang, "min", "分钟"), lang, tokens)
+        Spacer(Modifier.height(8.dp))
+        StatsBars(tr(lang, "Words reviewed", "复习单词"), words, labels, tr(lang, "words", "词"), lang, tokens)
+        Spacer(Modifier.height(8.dp))
+        StatsBars(tr(lang, "Tasks completed", "完成待办"), todoDone, labels, tr(lang, "tasks", "项"), lang, tokens)
+    }
+}
+
+@Composable
+private fun StatsBars(title: String, values: List<Int>, labels: List<String>, unit: String, lang: Lang, tokens: StyleTokens) {
+    val cs = MaterialTheme.colorScheme
+    val maxV = max(1, values.maxOrNull() ?: 1)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.card))
+            .background(cs.surfaceVariant.copy(alpha = 0.42f))
+            .padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            Text("${values.sum()} $unit", style = MaterialTheme.typography.labelSmall, color = cs.primary)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth().height(82.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            values.forEachIndexed { i, v ->
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Text(if (v > 0) "$v" else "", style = MaterialTheme.typography.labelSmall, color = cs.primary, maxLines = 1)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height((5 + 44f * v / maxV).dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (v > 0) cs.primary else cs.outlineVariant.copy(alpha = 0.45f))
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(labels.getOrElse(i) { "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
     }
 }
 
@@ -1090,6 +1214,7 @@ private fun EventsPanel(lang: Lang) {
         val id = (events.maxOfOrNull { it.id } ?: 0L) + 1L
         events.add(CountdownEvent(id, t, d))
         store.save(events)
+        EventWidgetProvider.refresh(context)
         title = ""
         date = ""
         error = null
@@ -1162,6 +1287,7 @@ private fun EventsPanel(lang: Lang) {
                 TextButton(onClick = {
                     events.removeAll { it.id == ev.id }
                     store.save(events)
+                    EventWidgetProvider.refresh(context)
                 }) { Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant) }
             }
         }
@@ -1183,17 +1309,34 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
     var newText by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<TodoItem?>(null) }
+    var showCalendar by remember { mutableStateOf(false) }
+    var selectedDay by remember { mutableStateOf<Long?>(null) }
+    var monthAnchor by remember {
+        mutableLongStateOf(
+            Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        )
+    }
 
     val activeCount = items.count { !it.done }
     val doneCount = items.size - activeCount
-    val shown = when (filter) {
+    val baseShown = when (filter) {
         1 -> items.filter { !it.done }
         2 -> items.filter { it.done }
         else -> items
     }
+    val daySel = selectedDay
+    val shown = if (daySel == null) baseShown else baseShown.filter {
+        sameDay(it.createdAt, daySel) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, daySel))
+    }
     val frac = if (items.isEmpty()) 0f else doneCount.toFloat() / items.size
 
-    fun save() = store.save(items)
+    fun save() {
+        store.save(items)
+        TodoWidgetProvider.refresh(context)
+    }
 
     fun addTask() {
         val text = newText.trim()
@@ -1273,6 +1416,15 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
                     save()
                 }
             }
+            SmallChip(tr(lang, "Calendar", "日历"), active = showCalendar) { showCalendar = !showCalendar }
+            daySel?.let { d ->
+                val fmt = remember(lang) { java.text.SimpleDateFormat("M/d", Locale.US) }
+                SmallChip(tr(lang, "${fmt.format(java.util.Date(d))} ×", "${fmt.format(java.util.Date(d))} ×")) { selectedDay = null }
+            }
+        }
+        if (showCalendar && daySel == null) {
+            Spacer(Modifier.height(8.dp))
+            TodoCalendar(lang, monthAnchor, items, onMonthChange = { monthAnchor = it }, onSelectDay = { selectedDay = it; showCalendar = false })
         }
         Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
@@ -1399,6 +1551,122 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
             dismissButton = {
                 TextButton(onClick = { editing = null }) { Text(tr(lang, "Cancel", "取消")) }
             },
+        )
+    }
+}
+
+@Composable
+private fun TodoCalendar(
+    lang: Lang,
+    monthAnchor: Long,
+    items: List<TodoItem>,
+    onMonthChange: (Long) -> Unit,
+    onSelectDay: (Long) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val cal = remember(monthAnchor) {
+        Calendar.getInstance().apply {
+            timeInMillis = monthAnchor
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+    }
+    val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val firstDow = cal.get(Calendar.DAY_OF_WEEK) // Sunday = 1
+    val leading = if (firstDow == Calendar.SUNDAY) 6 else firstDow - 2 // Monday-first grid
+    val monthTitle = remember(monthAnchor, lang) {
+        java.text.SimpleDateFormat(if (lang == Lang.ZH) "yyyy年M月" else "MMMM yyyy", if (lang == Lang.ZH) Locale.CHINA else Locale.US)
+            .format(java.util.Date(monthAnchor))
+    }
+    val dowLabels = if (lang == Lang.ZH) listOf("一", "二", "三", "四", "五", "六", "日") else listOf("M", "T", "W", "T", "F", "S", "S")
+    fun shiftMonth(delta: Int): Long = Calendar.getInstance().apply {
+        timeInMillis = monthAnchor
+        add(Calendar.MONTH, delta)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.card))
+            .background(cs.surfaceVariant.copy(alpha = 0.4f))
+            .padding(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onMonthChange(shiftMonth(-1)) }) { Text("‹", style = MaterialTheme.typography.titleLarge) }
+            Text(monthTitle, style = MaterialTheme.typography.titleMedium, color = cs.onSurface, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            TextButton(onClick = { onMonthChange(shiftMonth(1)) }) { Text("›", style = MaterialTheme.typography.titleLarge) }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            dowLabels.forEach { label ->
+                Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            }
+        }
+        var dayCounter = 1
+        val now = System.currentTimeMillis()
+        for (week in 0 until 6) {
+            Row(Modifier.fillMaxWidth()) {
+                for (col in 0 until 7) {
+                    val cell = week * 7 + col
+                    Box(Modifier.weight(1f).height(46.dp), contentAlignment = Alignment.Center) {
+                        if (cell >= leading && dayCounter <= daysInMonth) {
+                            val day = dayCounter++
+                            val cellCal = Calendar.getInstance().apply {
+                                time = cal.time
+                                set(Calendar.DAY_OF_MONTH, day)
+                            }
+                            val millis = cellCal.timeInMillis
+                            val count = items.count {
+                                sameDay(it.createdAt, millis) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, millis))
+                            }
+                            val today = sameDay(millis, now)
+                            val cellShape = RoundedCornerShape(tokens.small)
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(cellShape)
+                                    .background(
+                                        when {
+                                            count > 0 -> cs.primaryContainer
+                                            today -> cs.surface
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .border(
+                                        if (today) 1.5.dp else 0.dp,
+                                        if (today) cs.primary else Color.Transparent,
+                                        cellShape,
+                                    )
+                                    .clickable { onSelectDay(millis) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        "$day",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (count > 0) cs.onPrimaryContainer else cs.onSurface,
+                                    )
+                                    if (count > 0) {
+                                        Text(
+                                            "•$count",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.primary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            tr(lang, "Tap a day to show tasks created or completed that day.", "点某一天可筛选当天创建或完成的待办。"),
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
         )
     }
 }

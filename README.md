@@ -176,3 +176,21 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - Show model reasoning when the endpoint returns `reasoning_content` / `reasoning` / `thinking`: a collapsible “Reasoning / 思考过程” card appears above the assistant bubble (expanded while streaming, auto-collapsed after completion; click to toggle). Saved with the conversation.
 - The model/provider/reasoning dropdown now uses the app theme (surface colour, outline border, app corner tokens) instead of the default lavender Material menu.
 - Models that do not return reasoning fields simply show no reasoning card.
+
+
+## v2.3.068 / AI 10.3.0
+
+### Shared
+- Settings → Backup redesigned as theme cards with a right-side action button (Export / Import) instead of plain text buttons.
+- Graph page supports multiple functions at once: add/remove curves (up to 6), each row has a colour dot to cycle colours; tap readout lists every curve; bracket inputs `[ ]` are normalised.
+- New widgets: To-do list, Event countdown, Focus quick-start (starts a pomodoro directly). New "Start focus" launcher shortcut.
+- Clock → Stats panel: 7-day bar charts for pomodoros, focus minutes, reviewed words and completed to-dos.
+- To-do calendar view: month grid with per-day task counts; tap a day to filter tasks created/completed that day.
+- Vocabulary: new part-of-speech (pos) field shown on cards/list and editable; "Dictation" CSV export.
+
+### AI 10.3.0
+- Write confirmation + Undo bar; per-tool permission switches (Tools & permissions screen); privacy mode (no saved history); API keys encrypted with Android Keystore; provider "Test & fetch models" (`GET /models`).
+- Voice input (mic) + "Read aloud" TTS; quick prompt templates; camera capture + built-in OCR fallback when the model rejects image input.
+- Conversation history: search, long-press rename / pin / export-share / delete; approximate token counter; automatic context trimming.
+- New tools: get_vocabulary, update_vocabulary_word (example/memory tips), get_todos, get_stats, create_event, convert_unit, date_calc, create_sticky_note; create_todos supports subtasks (indented lines).
+- AI graph output now supports multiple curves with distinct colours, shown in chat and opened together in Presets → Graph.
