@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,21 +25,35 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,12 +67,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,8 +99,31 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.zip.ZipInputStream
 import kotlin.math.max
+import kotlin.random.Random
 
-internal data class AiMessage(val role: String, val content: String, val display: String? = null)
+internal data class AiMessage(
+    val role: String,
+    val content: String,
+    val display: String? = null,
+    val graph: String? = null,
+)
+
+internal data class AiProvider(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val models: List<String>,
+    val model: String,
+    val compatMode: Boolean = false,
+)
+
+internal data class AiConversation(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val messages: List<AiMessage>,
+)
 
 private data class AiAttachment(
     val name: String,
@@ -86,93 +135,272 @@ private data class AiAttachment(
     val imageDataUrl: String? = null,
 )
 
-private const val DEFAULT_AI_BASE = "https://api.deepseek.com/v1"
-private const val DEFAULT_AI_MODEL = "deepseek-chat"
-private const val DEFAULT_AI_SYSTEM =
-    "You are the assistant inside Lumen Calc, a calculator and study app. Answer in the user's language. " +
-        "Be concise and practical; for math, show brief steps. You can help with calculations, formulas, " +
-        "unit conversion, study planning, to-do lists and English vocabulary."
-
-private data class AiPreset(val name: String, val baseUrl: String, val model: String)
+private data class AiPreset(val name: String, val baseUrl: String, val model: String, val extraModels: List<String> = emptyList())
 
 private val AI_PRESETS = listOf(
-    AiPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-    AiPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    AiPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-    AiPreset("Ollama", "http://192.168.1.10:11434/v1", "qwen2.5:7b"),
-    AiPreset("LM Studio", "http://192.168.1.10:1234/v1", "local-model"),
+    AiPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", listOf("deepseek-chat", "deepseek-reasoner")),
+    AiPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini")),
+    AiPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini", listOf("openai/gpt-4o-mini")),
+    AiPreset("Ollama", "http://192.168.1.10:11434/v1", "qwen2.5:7b", listOf("qwen2.5:7b")),
+    AiPreset("LM Studio", "http://192.168.1.10:1234/v1", "local-model", listOf("local-model")),
 )
+
+private const val DEFAULT_BASE = "https://api.deepseek.com/v1"
+private const val DEFAULT_MODEL = "deepseek-chat"
+private const val DEFAULT_SYSTEM =
+    "You are the AI assistant inside Lumen Calc, a calculator and study app. Answer in the user's language. " +
+        "Be concise and practical. You can control the app with the provided tools:\n" +
+        "- create_vocabulary: when the user sends an English word list (text or image), create the words in the vocabulary trainer. " +
+        "Always fill meaning, part of speech (pos: n./v./adj./adv. ...) and tag (deck) such as Unit1, Unit2 when the image shows a unit heading.\n" +
+        "- create_todos: when the user sends a homework sheet / task list, create to-do items with clear short titles.\n" +
+        "- plot_function: use the app's function graph when the user asks to plot / draw a function. Use x as the variable.\n" +
+        "- calculate: evaluate arithmetic expressions exactly with the app's calculator when precision matters.\n" +
+        "After using tools, briefly summarise what you created for the user."
+
+private fun newAiId(): String = System.currentTimeMillis().toString(36) + Random.nextInt(1000).toString(36)
 
 internal class AiStore(context: Context) {
     private val sp = context.getSharedPreferences("lumen_ai", Context.MODE_PRIVATE)
 
-    var baseUrl: String
-        get() = sp.getString("baseUrl", DEFAULT_AI_BASE) ?: DEFAULT_AI_BASE
-        set(v) = sp.edit().putString("baseUrl", v.trim()).apply()
+    var selectedProviderId: String?
+        get() = sp.getString("selectedProviderId", null)
+        set(v) = sp.edit().putString("selectedProviderId", v).apply()
 
-    var apiKey: String
-        get() = sp.getString("apiKey", "") ?: ""
-        set(v) = sp.edit().putString("apiKey", v.trim()).apply()
+    var reasoning: String
+        get() = sp.getString("reasoning", "off") ?: "off"
+        set(v) = sp.edit().putString("reasoning", v).apply()
 
-    var model: String
-        get() = sp.getString("model", DEFAULT_AI_MODEL) ?: DEFAULT_AI_MODEL
-        set(v) = sp.edit().putString("model", v.trim()).apply()
+    var currentConversationId: String?
+        get() = sp.getString("currentConversationId", null)
+        set(v) = sp.edit().putString("currentConversationId", v).apply()
 
-    var systemPrompt: String
-        get() = sp.getString("systemPrompt", DEFAULT_AI_SYSTEM) ?: DEFAULT_AI_SYSTEM
-        set(v) = sp.edit().putString("systemPrompt", v).apply()
+    fun loadProviders(): List<AiProvider> {
+        val raw = sp.getString("providers", null)
+        if (raw == null) {
+            val base = sp.getString("baseUrl", null)?.ifBlank { null } ?: DEFAULT_BASE
+            val key = sp.getString("apiKey", "") ?: ""
+            val model = sp.getString("model", null)?.ifBlank { null } ?: DEFAULT_MODEL
+            val migrated = AiProvider(
+                id = "default",
+                name = when {
+                    base.contains("deepseek") -> "DeepSeek"
+                    base.contains("openai") -> "OpenAI"
+                    base.contains("openrouter") -> "OpenRouter"
+                    else -> "Custom"
+                },
+                baseUrl = base,
+                apiKey = key,
+                models = listOf(model),
+                model = model,
+            )
+            saveProviders(listOf(migrated))
+            return listOf(migrated)
+        }
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val modelsArr = o.optJSONArray("models") ?: JSONArray()
+                val models = (0 until modelsArr.length()).map { modelsArr.optString(it) }.filter { it.isNotBlank() }
+                AiProvider(
+                    id = o.optString("id").ifBlank { newAiId() },
+                    name = o.optString("name").ifBlank { "Provider" },
+                    baseUrl = o.optString("baseUrl"),
+                    apiKey = o.optString("apiKey"),
+                    models = models,
+                    model = o.optString("model").ifBlank { models.firstOrNull() ?: "" },
+                    compatMode = o.optBoolean("compatMode", false),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
 
-    fun loadMessages(): List<AiMessage> = runCatching {
-        val arr = JSONArray(sp.getString("messages", "[]") ?: "[]")
-        (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val display = o.optString("display", "").ifBlank { null }
-            AiMessage(o.optString("role", "user"), o.optString("content", ""), display)
-        }.filter { it.content.isNotBlank() }
-    }.getOrDefault(emptyList())
-
-    fun saveMessages(list: List<AiMessage>) {
+    fun saveProviders(list: List<AiProvider>) {
         runCatching {
             val arr = JSONArray()
-            list.filter { it.content.isNotBlank() }.forEach { m ->
-                val o = JSONObject().put("role", m.role).put("content", m.content)
-                if (m.display != null) o.put("display", m.display)
-                arr.put(o)
+            list.forEach { p ->
+                arr.put(
+                    JSONObject()
+                        .put("id", p.id).put("name", p.name).put("baseUrl", p.baseUrl)
+                        .put("apiKey", p.apiKey).put("model", p.model).put("compatMode", p.compatMode)
+                        .put("models", JSONArray(p.models))
+                )
             }
-            sp.edit().putString("messages", arr.toString()).apply()
+            sp.edit().putString("providers", arr.toString()).apply()
+        }
+    }
+
+    fun loadConversations(): List<AiConversation> {
+        val raw = sp.getString("conversations", null)
+        if (raw == null) {
+            // Migrate the old single-message history if present.
+            val old = runCatching {
+                val arr = JSONArray(sp.getString("messages", "[]") ?: "[]")
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val display = o.optString("display", "").ifBlank { null }
+                    AiMessage(o.optString("role", "user"), o.optString("content", ""), display)
+                }.filter { it.content.isNotBlank() }
+            }.getOrDefault(emptyList())
+            if (old.isEmpty()) return emptyList()
+            return listOf(AiConversation(newAiId(), conversationTitle(old), System.currentTimeMillis(), old))
+        }
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val msgs = o.optJSONArray("messages") ?: JSONArray()
+                val list = (0 until msgs.length()).mapNotNull { j ->
+                    val m = msgs.optJSONObject(j) ?: return@mapNotNull null
+                    AiMessage(
+                        role = m.optString("role", "user"),
+                        content = m.optString("content", ""),
+                        display = m.optString("display", "").ifBlank { null },
+                        graph = m.optString("graph", "").ifBlank { null },
+                    )
+                }.filter { it.content.isNotBlank() || !it.graph.isNullOrBlank() }
+                AiConversation(
+                    id = o.optString("id").ifBlank { newAiId() },
+                    title = o.optString("title").ifBlank { "新对话" },
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                    messages = list,
+                )
+            }.filter { it.messages.isNotEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveConversations(list: List<AiConversation>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { c ->
+                val msgs = JSONArray()
+                c.messages.forEach { m ->
+                    val o = JSONObject().put("role", m.role).put("content", m.content)
+                    if (m.display != null) o.put("display", m.display)
+                    if (m.graph != null) o.put("graph", m.graph)
+                    msgs.put(o)
+                }
+                arr.put(JSONObject().put("id", c.id).put("title", c.title).put("updatedAt", c.updatedAt).put("messages", msgs))
+            }
+            sp.edit().putString("conversations", arr.toString()).apply()
         }
     }
 }
 
+private fun conversationTitle(messages: List<AiMessage>): String =
+    messages.firstOrNull { it.role == "user" }?.let { (it.display ?: it.content).lineSequence().lastOrNull { l -> l.isNotBlank() }?.trim() }?.take(24)
+        ?.ifBlank { null } ?: "新对话"
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AiChatScreen(lang: Lang) {
+internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val store = remember { AiStore(context) }
-    val messages = remember { mutableStateListOf<AiMessage>().apply { addAll(store.loadMessages()) } }
-    var input by remember { mutableStateOf("") }
-    var streaming by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
-    var configVersion by remember { mutableIntStateOf(0) }
-    var currentJob by remember { mutableStateOf<Job?>(null) }
-    var pendingAttachment by remember { mutableStateOf<AiAttachment?>(null) }
-    var preparingAttachment by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val cfg = remember(configVersion) { Triple(store.baseUrl, store.apiKey, store.model) }
-    val hasKey = cfg.second.isNotBlank()
-    val hostLabel = runCatching {
-        cfg.first.substringAfter("://").substringBefore("/")
-    }.getOrDefault(cfg.first)
+    val providers = remember { mutableStateListOf<AiProvider>().apply { addAll(store.loadProviders()) } }
+    var selectedProviderId by remember { mutableStateOf(store.selectedProviderId ?: providers.firstOrNull()?.id) }
+    var reasoning by remember { mutableStateOf(store.reasoning) }
+    val provider = providers.firstOrNull { it.id == selectedProviderId } ?: providers.firstOrNull()
+
+    val conversations = remember {
+        val list = store.loadConversations().toMutableList()
+        if (list.isEmpty()) list.add(AiConversation(newAiId(), "新对话", System.currentTimeMillis(), emptyList()))
+        mutableStateListOf<AiConversation>().apply { addAll(list) }
+    }
+    var currentId by remember {
+        mutableStateOf(store.currentConversationId?.takeIf { id -> conversations.any { it.id == id } } ?: conversations.first().id)
+    }
+    val messages = remember {
+        mutableStateListOf<AiMessage>().apply { addAll(conversations.firstOrNull { it.id == currentId }?.messages ?: emptyList()) }
+    }
+
+    var input by remember { mutableStateOf("") }
+    var streaming by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var currentJob by remember { mutableStateOf<Job?>(null) }
+    var pendingAttachment by remember { mutableStateOf<AiAttachment?>(null) }
+    var preparingAttachment by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var showModelMenu by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf("chat") }
+    var editingProviderId by remember { mutableStateOf<String?>(null) }
+
+    fun persistCurrent() {
+        val idx = conversations.indexOfFirst { it.id == currentId }
+        if (idx < 0) return
+        val title = conversations[idx].title.takeIf { it.isNotBlank() && it != "新对话" } ?: conversationTitle(messages)
+        conversations[idx] = conversations[idx].copy(
+            title = title,
+            updatedAt = System.currentTimeMillis(),
+            messages = messages.toList(),
+        )
+        store.saveConversations(conversations)
+        store.currentConversationId = currentId
+    }
+
+    fun switchConversation(id: String) {
+        if (id == currentId) return
+        persistCurrent()
+        currentId = id
+        messages.clear()
+        messages.addAll(conversations.firstOrNull { it.id == id }?.messages ?: emptyList())
+        store.currentConversationId = id
+        error = null
+    }
+
+    fun newConversation() {
+        if (messages.isNotEmpty()) persistCurrent()
+        val conv = AiConversation(newAiId(), "新对话", System.currentTimeMillis(), emptyList())
+        conversations.add(0, conv)
+        currentId = conv.id
+        messages.clear()
+        store.currentConversationId = conv.id
+        store.saveConversations(conversations)
+        error = null
+        pendingAttachment = null
+    }
+
+    fun deleteConversation(id: String) {
+        if (streaming && id == currentId) {
+            currentJob?.cancel()
+            streaming = false
+        }
+        conversations.removeAll { it.id == id }
+        if (conversations.isEmpty()) {
+            conversations.add(AiConversation(newAiId(), "新对话", System.currentTimeMillis(), emptyList()))
+        }
+        if (conversations.none { it.id == currentId }) {
+            currentId = conversations.first().id
+            messages.clear()
+            messages.addAll(conversations.first().messages)
+        }
+        store.currentConversationId = currentId
+        store.saveConversations(conversations)
+    }
+
+    fun updateProvider(updated: AiProvider) {
+        val idx = providers.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) providers[idx] = updated else providers.add(updated)
+        selectedProviderId = updated.id
+        store.selectedProviderId = updated.id
+        store.saveProviders(providers)
+    }
 
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     LaunchedEffect(imeVisible) {
         if (imeVisible && messages.isNotEmpty()) {
             runCatching { listState.scrollToItem(messages.lastIndex) }
+        }
+    }
+    LaunchedEffect(messages.size, currentId) {
+        if (messages.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(messages.lastIndex) }
         }
     }
 
@@ -201,11 +429,9 @@ internal fun AiChatScreen(lang: Lang) {
     }
 
     DisposableEffect(Unit) {
-        onDispose { currentJob?.cancel() }
-    }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        onDispose {
+            currentJob?.cancel()
+            persistCurrent()
         }
     }
 
@@ -213,18 +439,23 @@ internal fun AiChatScreen(lang: Lang) {
         val trimmed = text.trim()
         val att = pendingAttachment
         if ((trimmed.isEmpty() && att == null) || streaming || preparingAttachment) return
-        val base = store.baseUrl.trim()
-        val key = store.apiKey.trim()
-        val model = store.model.trim()
-        val sys = store.systemPrompt
-        if (key.isBlank()) {
-            error = tr(lang, "Add a Base URL and API key first.", "请先在设置里填写接口地址和 API Key。")
-            showSettings = true
+        val p = provider
+        if (p == null) {
+            error = tr(lang, "Add a provider first.", "请先添加提供方。")
+            editingProviderId = null
+            screen = "edit"
             return
         }
-        if (base.isBlank() || model.isBlank()) {
+        if (p.baseUrl.isBlank() || p.model.isBlank()) {
             error = tr(lang, "Base URL and model are required.", "接口地址和模型名不能为空。")
-            showSettings = true
+            editingProviderId = p.id
+            screen = "edit"
+            return
+        }
+        if (p.apiKey.isBlank() && !p.baseUrl.contains("localhost") && !p.baseUrl.contains("127.0.0.1")) {
+            error = tr(lang, "Add an API key for this provider.", "请先在提供方里填写 API Key。")
+            editingProviderId = p.id
+            screen = "edit"
             return
         }
         val userText = when {
@@ -250,164 +481,313 @@ internal fun AiChatScreen(lang: Lang) {
         messages.add(AiMessage("user", apiContent, display))
         val assistantIndex = messages.size
         messages.add(AiMessage("assistant", ""))
-        store.saveMessages(messages)
-        val payload = buildAiPayload(model, sys, messages.subList(0, assistantIndex).toList(), imageDataUrl)
+        persistCurrent()
+
+        val base = p.baseUrl.trim()
+        val key = p.apiKey.trim()
+        val model = p.model.trim()
+        val compat = p.compatMode
+        val reasoningValue = reasoning
+        val history = messages.subList(0, assistantIndex).toList()
+
         streaming = true
         currentJob = scope.launch {
-            val channel = Channel<String>(Channel.UNLIMITED)
-            val producer = launch(Dispatchers.IO) {
-                try {
-                    streamAiChat(base, key, payload) { delta -> channel.trySend(delta) }
-                    channel.close()
-                } catch (e: CancellationException) {
-                    channel.close(e)
-                    throw e
-                } catch (e: Exception) {
-                    channel.close(e)
+            val notes = mutableListOf<String>()
+            var graphExpr: String? = null
+            val allText = StringBuilder()
+            fun refreshAssistant() {
+                val content = allText.toString()
+                val display = when {
+                    notes.isEmpty() && content.isNotEmpty() -> null
+                    notes.isEmpty() -> null
+                    else -> buildString {
+                        notes.forEach { append("🔧 ").append(it).append("\n") }
+                        if (content.isNotBlank()) append("\n").append(content)
+                    }.trim()
+                }
+                if (assistantIndex < messages.size) {
+                    messages[assistantIndex] = AiMessage("assistant", content, display, graphExpr)
                 }
             }
             try {
-                for (delta in channel) {
-                    if (assistantIndex < messages.size) {
-                        val cur = messages[assistantIndex].content
-                        messages[assistantIndex] = AiMessage("assistant", cur + delta)
+                val transcript = buildTranscript(model, history, imageDataUrl, compat)
+                var round = 0
+                while (round < 5) {
+                    val payload = buildAiPayload(model, transcript, tools = true, reasoning = reasoningValue)
+                    val result = streamAiChat(base, key, payload) { delta ->
+                        allText.append(delta)
+                        refreshAssistant()
                     }
+                    if (result.toolCalls.isEmpty()) break
+                    // Assistant message carrying the tool calls.
+                    val assistantJson = JSONObject().put("role", "assistant")
+                    if (result.content.isNotBlank()) assistantJson.put("content", result.content)
+                    val tcArr = JSONArray()
+                    result.toolCalls.forEach { tc ->
+                        tcArr.put(
+                            JSONObject().put("id", tc.id).put("type", "function")
+                                .put("function", JSONObject().put("name", tc.name).put("arguments", tc.arguments))
+                        )
+                    }
+                    assistantJson.put("tool_calls", tcArr)
+                    transcript.add(assistantJson)
+                    for (tc in result.toolCalls) {
+                        val outcome = executeAiTool(context, lang, tc.name, tc.arguments)
+                        notes.add(outcome.summary)
+                        if (outcome.graph != null) graphExpr = outcome.graph
+                        transcript.add(
+                            JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", outcome.json)
+                        )
+                        refreshAssistant()
+                    }
+                    round++
                 }
-                producer.join()
-                if (assistantIndex < messages.size && messages[assistantIndex].content.isBlank()) {
-                    messages[assistantIndex] = AiMessage("assistant", tr(lang, "(empty reply)", "（没有收到回复）"))
+                val content = allText.toString()
+                if (content.isBlank() && notes.isEmpty()) {
+                    allText.append(tr(lang, "(empty reply)", "（没有收到回复）"))
                 }
+                refreshAssistant()
             } catch (e: CancellationException) {
-                producer.cancel()
                 throw e
             } catch (e: Exception) {
-                producer.cancel()
-                if (assistantIndex < messages.size && messages[assistantIndex].content.isBlank()) {
+                if (assistantIndex < messages.size && messages[assistantIndex].content.isBlank() && notes.isEmpty()) {
                     messages.removeAt(assistantIndex)
                 }
                 error = friendlyAiError(e, lang)
             } finally {
                 streaming = false
                 currentJob = null
-                store.saveMessages(messages)
+                persistCurrent()
             }
         }
     }
 
+    if (screen == "providers") {
+        AiProvidersScreen(
+            lang = lang,
+            providers = providers,
+            selectedId = provider?.id,
+            onSelect = { p ->
+                selectedProviderId = p.id
+                store.selectedProviderId = p.id
+                screen = "chat"
+            },
+            onEdit = { p ->
+                editingProviderId = p.id
+                screen = "edit"
+            },
+            onAdd = {
+                editingProviderId = null
+                screen = "edit"
+            },
+            onDelete = { p ->
+                providers.removeAll { it.id == p.id }
+                store.saveProviders(providers)
+                if (selectedProviderId == p.id) {
+                    selectedProviderId = providers.firstOrNull()?.id
+                    store.selectedProviderId = selectedProviderId
+                }
+            },
+            onBack = { screen = "chat" },
+        )
+        return
+    }
+    if (screen == "edit") {
+        val initial = providers.firstOrNull { it.id == editingProviderId }
+        AiProviderEditScreen(
+            lang = lang,
+            initial = initial,
+            onCancel = { screen = if (providers.isEmpty()) "providers" else "chat" },
+            onSave = { p ->
+                updateProvider(p)
+                screen = "chat"
+            },
+        )
+        return
+    }
+
+    val hasUsableProvider = provider != null && (provider.apiKey.isNotBlank() || provider.baseUrl.contains("localhost") || provider.baseUrl.contains("127.0.0.1"))
+    val canSend = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment && !streaming
+
     Column(
         Modifier
             .fillMaxSize()
-            .imePadding()
-            .padding(horizontal = 20.dp),
+            .imePadding(),
     ) {
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr(lang, "AI assistant", "AI 助手"), style = MaterialTheme.typography.headlineLarge)
-                Text(
-                    if (hasKey) "${cfg.third} · $hostLabel"
-                    else tr(lang, "Bring your own key · OpenAI-compatible", "自带 Key · 兼容 OpenAI 接口"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(onClick = { showSettings = true }) { Text(tr(lang, "Settings", "设置")) }
-            TextButton(onClick = {
-                if (streaming) {
-                    currentJob?.cancel()
-                    streaming = false
+        // ---- top bar: menu · model pill · new chat ----
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundIconButton(R.drawable.ic_ai_menu, tr(lang, "History", "历史对话")) { if (!streaming) showHistory = true }
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = cs.surface,
+                    shadowElevation = 4.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showModelMenu = true },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            provider?.model?.ifBlank { tr(lang, "Choose model", "选择模型") } ?: tr(lang, "Choose model", "选择模型"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("▾", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    }
                 }
-                messages.clear()
-                store.saveMessages(emptyList())
-                error = null
-                pendingAttachment = null
-            }) { Text(tr(lang, "New", "新对话")) }
+                DropdownMenu(
+                    expanded = showModelMenu,
+                    onDismissRequest = { showModelMenu = false },
+                    modifier = Modifier.widthIn(min = 260.dp, max = 320.dp).heightIn(max = 480.dp),
+                ) {
+                    Text(
+                        tr(lang, "Providers", "提供方"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    providers.forEach { p ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(p.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (p.id == provider?.id) Text("✓", color = cs.primary)
+                                }
+                            },
+                            onClick = {
+                                selectedProviderId = p.id
+                                store.selectedProviderId = p.id
+                                showModelMenu = false
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, "Manage providers…", "管理提供方…"), color = cs.primary) },
+                        onClick = { showModelMenu = false; screen = "providers" },
+                    )
+                    HorizontalDivider()
+                    Text(
+                        tr(lang, "Model", "模型"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    val models = provider?.models ?: emptyList()
+                    if (models.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Edit provider to add models", "去提供方设置添加模型"), color = cs.onSurfaceVariant) },
+                            onClick = {
+                                showModelMenu = false
+                                editingProviderId = provider?.id
+                                screen = "edit"
+                            },
+                        )
+                    } else {
+                        models.forEach { m ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(m, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (m == provider?.model) Text("✓", color = cs.primary)
+                                    }
+                                },
+                                onClick = {
+                                    if (provider != null) updateProvider(provider.copy(model = m))
+                                    showModelMenu = false
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Text(
+                        tr(lang, "Reasoning", "推理强度"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    listOf(
+                        "off" to tr(lang, "Off", "关闭"),
+                        "low" to tr(lang, "Low", "低"),
+                        "medium" to tr(lang, "High", "高"),
+                        "high" to tr(lang, "Max", "最高"),
+                    ).forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                    if (reasoning == key) Text("✓", color = cs.primary)
+                                }
+                            },
+                            onClick = {
+                                reasoning = key
+                                store.reasoning = key
+                                showModelMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            RoundIconButton(R.drawable.ic_ai_new, tr(lang, "New chat", "新对话")) { if (!streaming) newConversation() }
         }
 
-        if (!hasKey) {
-            Spacer(Modifier.height(8.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(tokens.card))
-                    .background(cs.secondaryContainer.copy(alpha = 0.6f))
-                    .padding(16.dp),
-            ) {
-                Text(
-                    tr(lang, "Connect any OpenAI-compatible endpoint to start. Your key stays on this device.", "填写兼容 OpenAI 的接口地址和 API Key 即可开始；Key 只保存在本机。"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSecondaryContainer,
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(onClick = { showSettings = true }, shape = RoundedCornerShape(tokens.button)) {
-                    Text(tr(lang, "Configure", "去配置"))
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
+        // ---- messages / empty state ----
         if (messages.isEmpty()) {
-            Column(
-                Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(tr(lang, "Ask anything", "问点什么"), style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    tr(lang, "Calculations, formulas, study plans, images or files — the assistant can help.", "计算、公式、学习计划、图片或文件，都可以问它。"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                val suggestions = listOf(
-                    tr(lang, "Explain the Pythagorean theorem with an example", "用例子解释勾股定理"),
-                    tr(lang, "How do I calculate 20% off 80?", "20% off 80 怎么算？"),
-                    tr(lang, "Give me 5 English words with example sentences", "给我 5 个英语单词和例句"),
-                    tr(lang, "Convert 12.5 cm to inches", "把 12.5 cm 换算成英寸"),
-                )
-                suggestions.forEach { s ->
-                    SmallChip(s, modifier = Modifier.padding(vertical = 3.dp)) { send(s) }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (!hasUsableProvider) {
+                    Column(
+                        Modifier.padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(tr(lang, "No provider configured", "还没有配置提供方"), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            tr(lang, "Add an OpenAI-compatible provider (base URL, key, model) to start chatting.", "添加一个兼容 OpenAI 的提供方（接口地址、Key、模型）后即可开始对话。"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                editingProviderId = provider?.id
+                                screen = if (provider == null) "edit" else "edit"
+                            },
+                            shape = RoundedCornerShape(tokens.button),
+                        ) { Text(if (provider == null) tr(lang, "Add provider", "添加提供方") else tr(lang, "Configure provider", "配置提供方")) }
+                    }
                 }
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 6.dp),
             ) {
                 items(messages) { msg ->
-                    AiBubble(msg, showCursor = streaming && msg == messages.lastOrNull())
+                    AiBubble(msg, showCursor = streaming && msg == messages.lastOrNull(), onOpenGraph = onOpenGraph, lang = lang)
                 }
             }
         }
 
-        error?.let { msg ->
-            Text(
-                msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.error,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-        }
-
+        // ---- pending attachment / error ----
         if (preparingAttachment || pendingAttachment != null) {
-            Spacer(Modifier.height(4.dp))
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (preparingAttachment) {
-                    Text(
-                        tr(lang, "Reading attachment…", "正在读取附件…"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
+                    Text(tr(lang, "Reading attachment…", "正在读取附件…"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 } else {
                     val att = pendingAttachment
                     if (att != null) {
@@ -438,79 +818,238 @@ internal fun AiChatScreen(lang: Lang) {
                 }
             }
         }
-
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SmallChip(tr(lang, "＋ Image", "＋ 图片")) {
-                runCatching { imagePicker.launch("image/*") }.onFailure {
-                    error = tr(lang, "Cannot open the image picker", "无法打开图片选择器")
-                }
-            }
-            SmallChip(tr(lang, "＋ File", "＋ 文件")) {
-                runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure {
-                    error = tr(lang, "Cannot open the file picker", "无法打开文件选择器")
-                }
-            }
+        error?.let { msg ->
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.error,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = { Text(tr(lang, "Message the assistant…", "给 AI 发消息…")) },
-                maxLines = 5,
-                shape = RoundedCornerShape(tokens.field),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            if (streaming) {
-                TextButton(onClick = {
-                    currentJob?.cancel()
-                    streaming = false
-                }) { Text(tr(lang, "Stop", "停止")) }
-            } else {
-                Button(
-                    onClick = { send(input) },
-                    enabled = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment,
-                    shape = RoundedCornerShape(tokens.button),
-                ) { Text(tr(lang, "Send", "发送")) }
+        // ---- bottom pill input ----
+        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Surface(
+                shape = RoundedCornerShape(32.dp),
+                color = cs.surface,
+                shadowElevation = 6.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ai_plus),
+                            contentDescription = tr(lang, "Attach", "添加附件"),
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        cursorBrush = SolidColor(cs.primary),
+                        modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (input.isEmpty()) {
+                                    Text(
+                                        tr(lang, "Ask Lumen AI", "询问 Lumen AI"),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(if (streaming) cs.primary else if (canSend) cs.primary else cs.surfaceVariant)
+                            .clickable(enabled = streaming || canSend) {
+                                if (streaming) {
+                                    currentJob?.cancel()
+                                    streaming = false
+                                } else {
+                                    send(input)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (streaming) {
+                            Box(
+                                Modifier
+                                    .size(12.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(cs.onPrimary)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_ai_send),
+                                contentDescription = tr(lang, "Send", "发送"),
+                                tint = if (canSend) cs.onPrimary else cs.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    if (showSettings) {
-        AiSettingsDialog(
-            lang = lang,
-            store = store,
-            onDismiss = { showSettings = false },
-            onSaved = {
-                configVersion += 1
-                showSettings = false
-            },
-        )
+    if (showAttachMenu) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAttachMenu = false },
+            sheetState = sheetState,
+            containerColor = cs.surface,
+            shape = RoundedCornerShape(topStart = tokens.sheet, topEnd = tokens.sheet),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
+                AttachRow(R.drawable.ic_ai_photo, tr(lang, "Photo", "照片")) {
+                    showAttachMenu = false
+                    runCatching { imagePicker.launch("image/*") }.onFailure { error = tr(lang, "Cannot open the image picker", "无法打开图片选择器") }
+                }
+                Spacer(Modifier.height(6.dp))
+                AttachRow(R.drawable.ic_ai_file, tr(lang, "File", "文件")) {
+                    showAttachMenu = false
+                    runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure { error = tr(lang, "Cannot open the file picker", "无法打开文件选择器") }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showHistory) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showHistory = false },
+            sheetState = sheetState,
+            containerColor = cs.surface,
+            shape = RoundedCornerShape(topStart = tokens.sheet, topEnd = tokens.sheet),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr(lang, "History", "历史对话"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { newConversation(); showHistory = false }) { Text(tr(lang, "New chat", "新对话")) }
+                }
+                if (conversations.isEmpty()) {
+                    Text(tr(lang, "No conversations yet.", "还没有历史对话。"), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(conversations, key = { it.id }) { c ->
+                            val active = c.id == currentId
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(tokens.card))
+                                    .background(if (active) cs.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
+                                    .clickable {
+                                        switchConversation(c.id)
+                                        showHistory = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        c.title.ifBlank { tr(lang, "Untitled", "未命名") },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        tr(lang, "${c.messages.size} messages", "${c.messages.size} 条消息"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                if (active) Text("✓", color = cs.primary, modifier = Modifier.padding(horizontal = 6.dp))
+                                TextButton(onClick = {
+                                    deleteConversation(c.id)
+                                    if (conversations.none { it.id == c.id }) showHistory = false
+                                }) { Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant) }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
     }
 }
 
 @Composable
-private fun AiBubble(msg: AiMessage, showCursor: Boolean) {
+private fun RoundIconButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = cs.surface,
+        shadowElevation = 4.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier.size(46.dp).clip(CircleShape).clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = contentDescription,
+                tint = cs.onSurface,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachRow(icon: Int, label: String, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(shape = CircleShape, color = cs.surfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(42.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(painter = painterResource(icon), contentDescription = label, tint = cs.onSurface, modifier = Modifier.size(22.dp))
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Text(label, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+    }
+}
+
+@Composable
+private fun AiBubble(msg: AiMessage, showCursor: Boolean, onOpenGraph: (String) -> Unit, lang: Lang) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
     val isUser = msg.role == "user"
     val shown = msg.display ?: msg.content
-    Row(
+    Column(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         Box(
             Modifier
-                .widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(if (isUser) cs.primaryContainer else cs.surfaceVariant.copy(alpha = 0.7f))
+                .widthIn(max = 330.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (isUser) cs.primaryContainer else cs.surfaceVariant.copy(alpha = 0.62f))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(
@@ -519,109 +1058,300 @@ private fun AiBubble(msg: AiMessage, showCursor: Boolean) {
                 color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
             )
         }
+        msg.graph?.let { expr ->
+            Spacer(Modifier.height(6.dp))
+            AiGraphCard(expr, lang, onOpenGraph, tokens)
+        }
     }
 }
 
 @Composable
-private fun AiSettingsDialog(
+private fun AiGraphCard(expression: String, lang: Lang, onOpenGraph: (String) -> Unit, tokens: StyleTokens) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .widthIn(max = 330.dp)
+            .clip(RoundedCornerShape(tokens.card))
+            .background(cs.surface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(
+            "y = $expression",
+            style = MaterialTheme.typography.labelLarge,
+            color = cs.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        Canvas(Modifier.fillMaxWidth().height(140.dp)) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h / 2f
+            val xRange = 6.0
+            val yRange = 6.0
+            val sx = (w / 2f / xRange).toFloat()
+            val sy = (h / 2f / yRange).toFloat()
+            drawLine(cs.outlineVariant, Offset(0f, cy), Offset(w, cy), 1.5f)
+            drawLine(cs.outlineVariant, Offset(cx, 0f), Offset(cx, h), 1.5f)
+            val path = Path()
+            var started = false
+            var px = 0f
+            while (px <= w) {
+                val wx = (px - cx) / sx
+                val y = evalFunction(expression, wx.toDouble())
+                if (y == null || y.isNaN() || y.isInfinite()) {
+                    started = false
+                } else {
+                    val py = cy - (y * sy).toFloat()
+                    if (py > -h && py < h * 2) {
+                        if (!started) {
+                            path.moveTo(px, py)
+                            started = true
+                        } else {
+                            path.lineTo(px, py)
+                        }
+                    } else {
+                        started = false
+                    }
+                }
+                px += 2f
+            }
+            drawPath(path, color = cs.primary, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr(lang, "Function graph", "函数图像"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+            TextButton(onClick = { onOpenGraph(expression) }) { Text(tr(lang, "Open graph", "打开图像")) }
+        }
+    }
+}
+
+@Composable
+private fun AiProvidersScreen(
     lang: Lang,
-    store: AiStore,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit,
+    providers: List<AiProvider>,
+    selectedId: String?,
+    onSelect: (AiProvider) -> Unit,
+    onEdit: (AiProvider) -> Unit,
+    onAdd: () -> Unit,
+    onDelete: (AiProvider) -> Unit,
+    onBack: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
-    var baseUrl by remember { mutableStateOf(store.baseUrl) }
-    var apiKey by remember { mutableStateOf(store.apiKey) }
-    var model by remember { mutableStateOf(store.model) }
-    var systemPrompt by remember { mutableStateOf(store.systemPrompt) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(tr(lang, "AI settings", "AI 设置")) },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(tr(lang, "Presets", "快捷预设"), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
+            Spacer(Modifier.width(4.dp))
+            Text(tr(lang, "Providers", "提供方"), style = MaterialTheme.typography.headlineMedium)
+        }
+        Spacer(Modifier.height(10.dp))
+        if (providers.isEmpty()) {
+            Text(
+                tr(lang, "No providers yet. Add one to start.", "还没有提供方，添加一个即可开始。"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+            )
+        } else {
+            providers.forEach { p ->
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(tokens.card))
+                        .background(if (p.id == selectedId) cs.secondaryContainer.copy(alpha = 0.5f) else cs.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable { onSelect(p) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AI_PRESETS.forEach { p ->
-                        SmallChip(p.name) {
-                            baseUrl = p.baseUrl
-                            model = p.model
-                        }
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                        Text(
+                            p.baseUrl + " · " + p.model.ifBlank { tr(lang, "no model", "无模型") },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (p.apiKey.isBlank()) tr(lang, "No API key", "未填写 API Key") else tr(lang, "API key set", "已填写 API Key"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (p.apiKey.isBlank()) cs.error else cs.primary,
+                        )
                     }
+                    if (p.id == selectedId) Text("✓", color = cs.primary, style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { onEdit(p) }) { Text(tr(lang, "Edit", "编辑")) }
+                    TextButton(onClick = { onDelete(p) }) { Text(tr(lang, "Delete", "删除"), color = cs.error) }
                 }
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text(tr(lang, "Base URL", "接口地址 Base URL")) },
-                    placeholder = { Text("https://api.deepseek.com/v1") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(tokens.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API Key") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    shape = RoundedCornerShape(tokens.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text(tr(lang, "Model", "模型")) },
-                    placeholder = { Text("deepseek-chat") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(tokens.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = systemPrompt,
-                    onValueChange = { systemPrompt = it },
-                    label = { Text(tr(lang, "System prompt", "系统提示词")) },
-                    minLines = 2,
-                    shape = RoundedCornerShape(tokens.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = onAdd, shape = RoundedCornerShape(tokens.button)) { Text(tr(lang, "Add provider", "添加提供方")) }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AiProviderEditScreen(
+    lang: Lang,
+    initial: AiProvider?,
+    onCancel: () -> Unit,
+    onSave: (AiProvider) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    var name by remember { mutableStateOf(initial?.name ?: "DeepSeek") }
+    var baseUrl by remember { mutableStateOf(initial?.baseUrl ?: DEFAULT_BASE) }
+    var apiKey by remember { mutableStateOf(initial?.apiKey ?: "") }
+    var modelsText by remember { mutableStateOf((initial?.models ?: listOf(DEFAULT_MODEL)).joinToString("\n")) }
+    var model by remember { mutableStateOf(initial?.model ?: DEFAULT_MODEL) }
+    var compat by remember { mutableStateOf(initial?.compatMode ?: false) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onCancel) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                if (initial == null) tr(lang, "Add provider", "添加提供方") else tr(lang, "Edit provider", "编辑提供方"),
+                style = MaterialTheme.typography.headlineMedium,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            tr(lang, "Step 3 of 4 · Configure credentials", "第 3 步，共 4 步 · 配置凭据"),
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+        )
+        Text(
+            tr(lang, "Configure OpenAI-compatible endpoint", "配置 OpenAI-compatible endpoint"),
+            style = MaterialTheme.typography.titleLarge,
+            color = cs.onSurface,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        Text(
+            tr(lang, "Enter the credentials issued by this provider.", "输入此提供方签发的凭据。"),
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AI_PRESETS.forEach { p ->
+                SmallChip(p.name) {
+                    name = p.name
+                    baseUrl = p.baseUrl
+                    model = p.model
+                    modelsText = (listOf(p.model) + p.extraModels).distinct().joinToString("\n")
+                    compat = false
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = { Text(tr(lang, "API Key", "API Key")) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = { Text(tr(lang, "Base URL", "基础 URL")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(tr(lang, "Provider name", "提供方名称")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(tokens.card))
+                .background(cs.surfaceVariant.copy(alpha = 0.5f))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(tr(lang, "Compatibility mode", "兼容模式"), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
                 Text(
-                    tr(lang, "The key is stored only in this app's private storage. Use https for public services; http:// is allowed for local LAN endpoints (Ollama / LM Studio).", "Key 只保存在本应用私有存储；公网服务请用 https，局域网本地服务（Ollama / LM Studio）可用 http。"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    tr(lang, "Attachments: images are sent as vision input (the model must support images); text files and .docx are extracted as text.", "附件：图片会以 vision 输入发送（需模型支持图片）；文本文件和 .docx 会提取文字后发送。"),
+                    tr(lang, "Send System / Developer instructions as User messages for endpoints with limited role support.", "将 System 和 Developer 指令作为 User 消息发送，以兼容角色支持有限的端点。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                store.baseUrl = baseUrl
-                store.apiKey = apiKey
-                store.model = model
-                store.systemPrompt = systemPrompt
-                onSaved()
-            }) { Text(tr(lang, "Save", "保存")) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr(lang, "Cancel", "取消")) }
-        },
-    )
+            Switch(checked = compat, onCheckedChange = { compat = it })
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            label = { Text(tr(lang, "Current model", "当前模型")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = modelsText,
+            onValueChange = { modelsText = it },
+            label = { Text(tr(lang, "Available models (one per line)", "可用模型（每行一个）")) },
+            minLines = 3,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            tr(lang, "Tip: use https for public services; http:// works for local Ollama / LM Studio.", "提示：公网服务请用 https；本地 Ollama / LM Studio 可用 http://。"),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp)) { Text(tr(lang, "Back", "返回"), style = MaterialTheme.typography.titleMedium) }
+            Button(
+                onClick = {
+                    val lines = modelsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    val chosen = model.trim().ifBlank { lines.firstOrNull() ?: "" }
+                    val models = if (chosen.isNotBlank() && chosen !in lines) listOf(chosen) + lines else lines.ifEmpty { listOf(chosen) }
+                    onSave(
+                        AiProvider(
+                            id = initial?.id ?: newAiId(),
+                            name = name.trim().ifBlank { "Provider" },
+                            baseUrl = baseUrl.trim(),
+                            apiKey = apiKey.trim(),
+                            models = models.filter { it.isNotBlank() },
+                            model = chosen,
+                            compatMode = compat,
+                        )
+                    )
+                },
+                shape = RoundedCornerShape(tokens.button),
+                modifier = Modifier.weight(1f).height(52.dp),
+            ) { Text(tr(lang, "Save", "继续 / 保存")) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Attachments                                                        */
+/* ------------------------------------------------------------------ */
 
 private fun formatSize(size: Long): String = when {
     size < 0L -> ""
@@ -742,18 +1472,155 @@ private fun extractDocxText(context: Context, uri: Uri): String? = runCatching {
     }
 }.getOrNull()
 
-private fun buildAiPayload(
+/* ------------------------------------------------------------------ */
+/*  Tool calling                                                       */
+/* ------------------------------------------------------------------ */
+
+private data class ToolOutcome(val summary: String, val json: String, val graph: String? = null)
+
+private fun executeAiTool(context: Context, lang: Lang, name: String, argsJson: String): ToolOutcome {
+    return runCatching {
+        val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+        when (name) {
+            "create_vocabulary" -> {
+                val store = VocabStore(context)
+                val words = store.load().toMutableList()
+                var nextId = (words.maxOfOrNull { it.id } ?: 0L) + 1L
+                val arr = args.optJSONArray("words") ?: JSONArray()
+                var added = 0
+                var skipped = 0
+                val groups = linkedSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val w = o.optString("word").trim()
+                    val m = o.optString("meaning").trim()
+                    val pos = o.optString("pos").trim()
+                    val tag = o.optString("tag").trim()
+                    if (w.isBlank() || m.isBlank()) continue
+                    val dup = words.any { it.word.equals(w, true) && it.tag.equals(tag, true) }
+                    if (dup) {
+                        skipped++
+                        continue
+                    }
+                    words.add(VocabWord(id = nextId++, word = w, meaning = m, pos = pos, tag = tag))
+                    added++
+                    if (tag.isNotBlank()) groups.add(tag)
+                }
+                store.save(words)
+                val summary = tr(
+                    lang,
+                    "Vocabulary: added $added, skipped $skipped${if (groups.isNotEmpty()) " (${groups.joinToString(", ")})" else ""}",
+                    "单词：新增 $added 个，跳过 $skipped 个${if (groups.isNotEmpty()) "（${groups.joinToString("、")}）" else ""}",
+                )
+                val result = JSONObject().put("added", added).put("skipped", skipped).put("groups", JSONArray(groups.toList()))
+                ToolOutcome(summary, result.toString())
+            }
+            "create_todos" -> {
+                val store = TodoStore(context)
+                val items = store.load().toMutableList()
+                var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
+                val arr = args.optJSONArray("items") ?: JSONArray()
+                var added = 0
+                var skipped = 0
+                for (i in 0 until arr.length()) {
+                    val title = when (val el = arr.opt(i)) {
+                        is JSONObject -> el.optString("title").ifBlank { el.optString("text") }
+                        is String -> el
+                        else -> ""
+                    }.trim()
+                    if (title.isBlank()) continue
+                    if (items.any { !it.done && it.text.equals(title, true) }) {
+                        skipped++
+                        continue
+                    }
+                    items.add(0, TodoItem(id = nextId++, text = title))
+                    added++
+                }
+                store.save(items)
+                val summary = tr(lang, "To-do: added $added, skipped $skipped", "待办：新增 $added 项，跳过 $skipped 项")
+                ToolOutcome(summary, JSONObject().put("added", added).put("skipped", skipped).toString())
+            }
+            "plot_function" -> {
+                val raw = args.optString("expression").trim()
+                val expr = raw.removePrefix("y=").removePrefix("y =").trim()
+                val ok = expr.isNotBlank() && listOf(0.0, 1.0, -1.0, 2.0, 0.5).any { x ->
+                    evalFunction(expr, x)?.let { !it.isNaN() && !it.isInfinite() } == true
+                }
+                if (!ok) {
+                    ToolOutcome(tr(lang, "Graph: invalid expression", "函数图像：表达式无效"), JSONObject().put("ok", false).put("error", "invalid expression").toString())
+                } else {
+                    ToolOutcome(
+                        tr(lang, "Graph ready: y = $expr", "已生成函数图像：y = $expr"),
+                        JSONObject().put("ok", true).put("expression", expr).toString(),
+                        graph = expr,
+                    )
+                }
+            }
+            "calculate" -> {
+                val expr = args.optString("expression").trim()
+                val v = runCatching { CalcEngine.evaluate(expr, degrees = true) }.getOrNull()
+                if (v == null || v.isNaN() || v.isInfinite()) {
+                    ToolOutcome(tr(lang, "Calculate: invalid expression", "计算：表达式无效"), JSONObject().put("ok", false).put("error", "invalid expression").toString())
+                } else {
+                    val formatted = CalcEngine.format(v)
+                    ToolOutcome(tr(lang, "Calculated: $expr = $formatted", "已计算：$expr = $formatted"), JSONObject().put("ok", true).put("expression", expr).put("result", formatted).toString())
+                }
+            }
+            else -> ToolOutcome(tr(lang, "Unknown tool: $name", "未知工具：$name"), JSONObject().put("ok", false).put("error", "unknown tool").toString())
+        }
+    }.getOrElse { e ->
+        ToolOutcome(
+            tr(lang, "Tool failed: ${e.message}", "工具执行失败：${e.message}"),
+            JSONObject().put("ok", false).put("error", e.message ?: "tool failed").toString(),
+        )
+    }
+}
+
+private fun aiToolsJson(): JSONArray {
+    val tools = JSONArray()
+    tools.put(
+        JSONObject(
+            """{"type":"function","function":{"name":"create_vocabulary","description":"Create English words in the app's vocabulary trainer. Use when the user sends a word list (text or image). Put the part of speech in pos (e.g. n., v., adj.) and the unit/deck in tag (e.g. Unit1, Unit2). Skip words that already exist in the same tag.","parameters":{"type":"object","properties":{"words":{"type":"array","items":{"type":"object","properties":{"word":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"tag":{"type":"string"}},"required":["word","meaning"]}}},"required":["words"]}}}"""
+        )
+    )
+    tools.put(
+        JSONObject(
+            """{"type":"function","function":{"name":"create_todos","description":"Create to-do items in the app's to-do list. Use when the user sends a homework sheet or task list. Each item is a short, clear task title.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"string"}}},"required":["items"]}}}"""
+        )
+    )
+    tools.put(
+        JSONObject(
+            """{"type":"function","function":{"name":"plot_function","description":"Plot a single-variable function on the app's function graph. Use x as the variable, e.g. x^2 or sin(x).","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
+        )
+    )
+    tools.put(
+        JSONObject(
+            """{"type":"function","function":{"name":"calculate","description":"Evaluate an arithmetic expression using the app's calculator.","parameters":{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}}}"""
+        )
+    )
+    return tools
+}
+
+/* ------------------------------------------------------------------ */
+/*  OpenAI-compatible HTTP (streaming, tools)                           */
+/* ------------------------------------------------------------------ */
+
+private data class ToolCallData(val id: String, val name: String, val arguments: String)
+private data class StreamResult(val content: String, val toolCalls: List<ToolCallData>)
+
+private fun buildTranscript(
     model: String,
-    systemPrompt: String,
     history: List<AiMessage>,
-    imageDataUrl: String? = null,
-): JSONObject {
-    val arr = JSONArray()
-    if (systemPrompt.isNotBlank()) {
-        arr.put(JSONObject().put("role", "system").put("content", systemPrompt))
+    imageDataUrl: String?,
+    compatMode: Boolean,
+): MutableList<JSONObject> {
+    val list = mutableListOf<JSONObject>()
+    if (DEFAULT_SYSTEM.isNotBlank()) {
+        list.add(JSONObject().put("role", if (compatMode) "user" else "system").put("content", DEFAULT_SYSTEM))
     }
     val lastIndex = history.indexOfLast { it.role == "user" }
     history.forEachIndexed { index, m ->
+        if (m.content.isBlank() && !(imageDataUrl != null && index == lastIndex)) return@forEachIndexed
         val content: Any = if (imageDataUrl != null && index == lastIndex) {
             JSONArray()
                 .put(JSONObject().put("type", "text").put("text", m.display ?: m.content))
@@ -764,15 +1631,25 @@ private fun buildAiPayload(
         } else {
             m.content
         }
-        if (m.content.isNotBlank() || imageDataUrl != null && index == lastIndex) {
-            arr.put(JSONObject().put("role", m.role).put("content", content))
-        }
+        val role = if (compatMode && (m.role == "system" || m.role == "developer")) "user" else m.role
+        list.add(JSONObject().put("role", role).put("content", content))
     }
-    return JSONObject()
+    return list
+}
+
+private fun buildAiPayload(model: String, transcript: List<JSONObject>, tools: Boolean, reasoning: String): JSONObject {
+    val arr = JSONArray()
+    transcript.forEach { arr.put(it) }
+    val payload = JSONObject()
         .put("model", model)
         .put("messages", arr)
         .put("stream", true)
         .put("temperature", 0.7)
+    if (tools) payload.put("tools", aiToolsJson())
+    if (reasoning == "low" || reasoning == "medium" || reasoning == "high") {
+        payload.put("reasoning_effort", reasoning)
+    }
+    return payload
 }
 
 private fun jsonError(body: String): String = runCatching {
@@ -789,17 +1666,17 @@ private suspend fun streamAiChat(
     apiKey: String,
     payload: JSONObject,
     onDelta: (String) -> Unit,
-) = withContext(Dispatchers.IO) {
+): StreamResult = withContext(Dispatchers.IO) {
     val url = URL(baseUrl.trimEnd('/') + "/chat/completions")
     val conn = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
         connectTimeout = 20_000
-        readTimeout = 120_000
+        readTimeout = 180_000
         doOutput = true
         setRequestProperty("Content-Type", "application/json")
         setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         setRequestProperty("Accept", "text/event-stream")
-        setRequestProperty("User-Agent", "LumenCalcAI/10.1.2")
+        setRequestProperty("User-Agent", "LumenCalcAI/10.2.0")
     }
     try {
         conn.outputStream.use { out -> out.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -810,18 +1687,34 @@ private suspend fun streamAiChat(
             }.getOrNull().orEmpty()
             throw IOException("HTTP $code: ${jsonError(errBody)}")
         }
+        val content = StringBuilder()
+        val toolMap = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // id, name, args
+        var sawSse = false
         conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            var sawSse = false
             while (true) {
                 val line = reader.readLine() ?: break
                 val trimmed = line.trim()
                 if (trimmed.isEmpty()) continue
                 if (!trimmed.startsWith("data:")) {
                     if (!sawSse && trimmed.startsWith("{")) {
+                        // Fallback for endpoints that ignore stream=true.
                         val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-                        val content = obj?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
-                        if (content.isNotEmpty()) onDelta(content)
-                        return@withContext
+                        val message = obj?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        val text = message?.optString("content").orEmpty()
+                        if (text.isNotEmpty()) {
+                            content.append(text)
+                            onDelta(text)
+                        }
+                        val tcs = mutableListOf<ToolCallData>()
+                        val tcArr = message?.optJSONArray("tool_calls")
+                        if (tcArr != null) {
+                            for (i in 0 until tcArr.length()) {
+                                val t = tcArr.optJSONObject(i) ?: continue
+                                val fn = t.optJSONObject("function") ?: continue
+                                tcs.add(ToolCallData(t.optString("id"), fn.optString("name"), fn.optString("arguments")))
+                            }
+                        }
+                        return@withContext StreamResult(content.toString(), tcs)
                     }
                     continue
                 }
@@ -833,10 +1726,34 @@ private suspend fun streamAiChat(
                 val choices = obj.optJSONArray("choices") ?: continue
                 val choice = choices.optJSONObject(0) ?: continue
                 val delta = choice.optJSONObject("delta")
-                val content = if (delta != null && !delta.isNull("content")) delta.optString("content") else ""
-                if (content.isNotEmpty()) onDelta(content)
+                if (delta != null) {
+                    val text = if (!delta.isNull("content")) delta.optString("content") else ""
+                    if (text.isNotEmpty()) {
+                        content.append(text)
+                        onDelta(text)
+                    }
+                    val tcArr = delta.optJSONArray("tool_calls")
+                    if (tcArr != null) {
+                        for (i in 0 until tcArr.length()) {
+                            val t = tcArr.optJSONObject(i) ?: continue
+                            val idx = t.optInt("index", i)
+                            val cur = toolMap.getOrPut(idx) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
+                            val id = t.optString("id")
+                            if (id.isNotEmpty()) { cur.first.clear(); cur.first.append(id) }
+                            val fn = t.optJSONObject("function")
+                            if (fn != null) {
+                                val n = fn.optString("name")
+                                if (n.isNotEmpty()) { cur.second.clear(); cur.second.append(n) }
+                                val a = fn.optString("arguments")
+                                if (a.isNotEmpty()) cur.third.append(a)
+                            }
+                        }
+                    }
+                }
             }
         }
+        val toolCalls = toolMap.values.map { ToolCallData(it.first.toString(), it.second.toString(), it.third.toString()) }
+        StreamResult(content.toString(), toolCalls)
     } finally {
         runCatching { conn.disconnect() }
     }
@@ -846,13 +1763,13 @@ private fun friendlyAiError(e: Throwable, lang: Lang): String {
     val msg = e.message.orEmpty()
     return when {
         msg.contains("HTTP 401") || msg.contains("HTTP 403") ->
-            tr(lang, "API key rejected (HTTP 401/403). Check the key in Settings.", "API Key 被拒绝（401/403），请在设置里检查。")
+            tr(lang, "API key rejected (HTTP 401/403). Check the key in provider settings.", "API Key 被拒绝（401/403），请在提供方设置里检查。")
         msg.contains("HTTP 404") ->
             tr(lang, "Endpoint not found (HTTP 404). Check Base URL and model name.", "接口未找到（404），请检查 Base URL 与模型名。")
         msg.contains("HTTP 429") ->
             tr(lang, "Rate limited or out of quota (HTTP 429).", "请求太频繁或额度不足（429）。")
         msg.contains("HTTP 400") ->
-            tr(lang, "Bad request: $msg\nIf you sent an image, the selected model may not support vision.", "请求参数有误：$msg\n如果发送了图片，可能是当前模型不支持图片输入。")
+            tr(lang, "Bad request: $msg\nIf you sent an image, the model may not support vision; if tools failed, the model/endpoint may not support tool calling.", "请求参数有误：$msg\n如果发送了图片，可能是模型不支持图片输入；如果是工具调用报错，可能是该模型/接口不支持 tools。")
         e is SocketTimeoutException || msg.contains("timed out", true) || msg.contains("timeout", true) ->
             tr(lang, "Request timed out. Check the network and Base URL.", "请求超时，请检查网络与接口地址。")
         msg.contains("Unable to resolve host") || msg.contains("Failed to connect") || e is IOException && msg.contains("connect", true) ->

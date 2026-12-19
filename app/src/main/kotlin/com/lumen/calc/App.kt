@@ -642,6 +642,7 @@ private fun MainScreen(
     }
     val cs = MaterialTheme.colorScheme
     val timeHub = remember { TimeHubState(context) }
+    var pendingGraphExpr by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(lang) {
         while (true) {
             timeHub.tick(lang)
@@ -680,11 +681,22 @@ private fun MainScreen(
         ) { t ->
             when (t) {
                 MainTab.CALC -> CalculatorScreen(lang, hapticsEnabled, initialScientific)
-                MainTab.PRESETS -> PresetsScreen(lang, piDigits, onPiDigitsChange)
+                MainTab.PRESETS -> PresetsScreen(
+                    lang, piDigits, onPiDigitsChange,
+                    graphRequest = pendingGraphExpr,
+                    onGraphConsumed = { pendingGraphExpr = null },
+                )
                 MainTab.NOTES -> NotesScreen(lang)
                 MainTab.WORDS -> WordsScreen(lang)
                 MainTab.FOCUS -> TimeScreen(lang, timeHub)
-                MainTab.AI -> if (aiEnabled) AiChatScreen(lang) else CalculatorScreen(lang, hapticsEnabled, initialScientific)
+                MainTab.AI -> if (aiEnabled) AiChatScreen(
+                    lang = lang,
+                    onOpenGraph = { expr ->
+                        pendingGraphExpr = expr
+                        tab = MainTab.PRESETS
+                        activityTick += 1
+                    },
+                ) else CalculatorScreen(lang, hapticsEnabled, initialScientific)
                 MainTab.TODOS -> TodosScreen(
                     lang = lang,
                     onFocusTask = { title ->
@@ -1230,11 +1242,25 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetsScreen(lang: Lang, piDigits: Int, onPiDigitsChange: (Int) -> Unit) {
+private fun PresetsScreen(
+    lang: Lang,
+    piDigits: Int,
+    onPiDigitsChange: (Int) -> Unit,
+    graphRequest: String? = null,
+    onGraphConsumed: () -> Unit = {},
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     var mode by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Preset?>(null) }
+    var graphExpr by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(graphRequest) {
+        if (!graphRequest.isNullOrBlank()) {
+            graphExpr = graphRequest
+            mode = 3
+            onGraphConsumed()
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -1286,7 +1312,7 @@ private fun PresetsScreen(lang: Lang, piDigits: Int, onPiDigitsChange: (Int) -> 
             when (mode) {
                 1 -> UnitsPane(lang, Modifier.weight(1f))
                 2 -> TextCalcPane(lang, Modifier.weight(1f))
-                3 -> GraphPane(lang, Modifier.weight(1f))
+                3 -> GraphPane(lang, Modifier.weight(1f), graphExpr)
                 else -> DevPane(lang, Modifier.weight(1f))
             }
         }
@@ -1436,10 +1462,13 @@ private fun TextCalcPane(lang: Lang, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GraphPane(lang: Lang, modifier: Modifier = Modifier) {
+private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: String? = null) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     var expr by remember { mutableStateOf("x^2") }
+    LaunchedEffect(request) {
+        if (!request.isNullOrBlank()) expr = request
+    }
     var scale by remember { mutableFloatStateOf(44f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var readout by remember { mutableStateOf("") }
@@ -2663,7 +2692,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.1.2.10" else "Lumen Calc · 2.3.067.10", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.2.0" else "Lumen Calc · 2.3.067.10", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2673,7 +2702,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.067.10 / AI 10.1.2.10
+            Lumen Calc 2.3.067.10 / AI 10.2.0
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

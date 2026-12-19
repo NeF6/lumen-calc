@@ -155,3 +155,17 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - 时钟页「背景声」替换为「白噪音」文件夹里的三首原始音频：**海浪 / 篝火 / 雷雨**（完整时长、循环播放），选项即文件名，另有「关」。
 - 三首音频来自用户提供的 DSH-Go/白噪音 文件夹（MP3 原样打包，仅剥离封面图片流），并按响度做了播放音量平衡。
 - 普通版 2.3.067.10（versionCode 12）；AI 版 10.1.2.10（versionCode 10110）。
+
+
+## AI 10.2.0
+
+- New chat UI modeled on a minimal assistant app: top menu / model pill / new-chat buttons, bottom pill input with + attachment sheet (Photo / File) and circular send/stop button, model & reasoning menu, provider management screens.
+- Multi-provider management (add / edit / delete / switch) with name, Base URL, API key, model list, and Compatibility mode (sends System instructions as User messages). Optional reasoning effort (Off / Low / High / Max) sent as `reasoning_effort` only when enabled.
+- Multiple saved conversations: history sheet (left menu) to switch / delete / start new; titles auto-generated; messages persist locally.
+- **Tool calling** (OpenAI-compatible `tools`): the assistant can control the app:
+  - `create_vocabulary` — create words with meaning, part of speech (`pos`, new field in the vocabulary trainer) and group tag (Unit1, Unit2 …); duplicates in the same group are skipped.
+  - `create_todos` — create to-do items from homework sheets or task lists.
+  - `plot_function` — plot `y = f(x)` using the app's graph function: a small graph card appears in chat with an “Open graph” button that jumps to Presets → Graph with the expression filled in.
+  - `calculate` — evaluate expressions with the app's calculator engine.
+- Images are sent as vision input (`image_url` data URL); text/`docx` files are extracted as text. Tool calling and vision require a model that supports them; clear HTTP error hints are shown otherwise.
+- Version 10.2.0 (versionCode 10200) for the AI flavor. Not pushed to GitHub as requested.

@@ -53,6 +53,7 @@ data class VocabWord(
     val id: Long,
     val word: String,
     val meaning: String,
+    val pos: String = "",
     val example: String = "",
     val tag: String = "",
     val flagged: Boolean = false,
@@ -115,6 +116,7 @@ class VocabStore(context: Context) {
                     id = o.optLong("id", i + 1L),
                     word = o.optString("word"),
                     meaning = o.optString("meaning"),
+                    pos = o.optString("pos", ""),
                     example = o.optString("example", ""),
                     tag = o.optString("tag", ""),
                     flagged = o.optBoolean("flagged", false),
@@ -137,6 +139,7 @@ class VocabStore(context: Context) {
                     .put("id", w.id)
                     .put("word", w.word)
                     .put("meaning", w.meaning)
+                    .put("pos", w.pos)
                     .put("example", w.example)
                     .put("tag", w.tag)
                     .put("flagged", w.flagged)
@@ -694,6 +697,10 @@ private fun CardsPane(
                     if (ttsHint != null) {
                         Text(ttsHint!!, style = MaterialTheme.typography.bodySmall, color = cs.error, textAlign = TextAlign.Center)
                     }
+                    if (current.pos.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(current.pos, style = MaterialTheme.typography.labelLarge, color = cs.secondary, textAlign = TextAlign.Center)
+                    }
                     if (current.meaning.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(current.meaning, style = MaterialTheme.typography.titleLarge, color = cs.primary, textAlign = TextAlign.Center)
@@ -1139,7 +1146,13 @@ private fun ListPane(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(w.word, style = MaterialTheme.typography.titleMedium)
-                    Text(w.meaning, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (w.pos.isNotBlank()) "${w.pos}  ${w.meaning}" else w.meaning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         if (w.tag.isBlank()) status else "${w.tag} · $status",
                         style = MaterialTheme.typography.labelSmall,
@@ -1156,6 +1169,7 @@ private fun ListPane(
     editing?.let { e ->
         var ew by remember(e.id) { mutableStateOf(e.word) }
         var em by remember(e.id) { mutableStateOf(e.meaning) }
+        var ep by remember(e.id) { mutableStateOf(e.pos) }
         var et by remember(e.id) { mutableStateOf(e.tag) }
         var ee by remember(e.id) { mutableStateOf(e.example) }
         AlertDialog(
@@ -1165,6 +1179,7 @@ private fun ListPane(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(ew, { ew = it }, label = { Text(tr(lang, "Word", "单词")) }, singleLine = true)
                     OutlinedTextField(em, { em = it }, label = { Text(tr(lang, "Meaning", "释义")) }, singleLine = true)
+                    OutlinedTextField(ep, { ep = it }, label = { Text(tr(lang, "Part of speech", "词性")) }, singleLine = true)
                     OutlinedTextField(et, { et = it }, label = { Text(tr(lang, "Deck", "分组")) }, singleLine = true)
                     OutlinedTextField(ee, { ee = it }, label = { Text(tr(lang, "Example (optional)", "例句（可选）")) })
                 }
@@ -1172,7 +1187,7 @@ private fun ListPane(
             confirmButton = {
                 TextButton(onClick = {
                     if (ew.isNotBlank() && em.isNotBlank()) {
-                        onUpdate(e.copy(word = ew.trim(), meaning = em.trim(), tag = et.trim(), example = ee.trim()))
+                        onUpdate(e.copy(word = ew.trim(), meaning = em.trim(), pos = ep.trim(), tag = et.trim(), example = ee.trim()))
                     }
                     editing = null
                 }) { Text(tr(lang, "Save", "保存")) }
