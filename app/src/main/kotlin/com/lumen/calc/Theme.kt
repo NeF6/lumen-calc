@@ -60,6 +60,7 @@ val SharpTokens = StyleTokens(
 
 val LocalStyleTokens = staticCompositionLocalOf { RoundedTokens }
 val LocalUiStyle = staticCompositionLocalOf { UiStyle.ROUNDED }
+val LocalKeyOutlines = staticCompositionLocalOf { false }
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF1E5B46),

@@ -319,17 +319,29 @@ private fun parseCsv(text: String): List<Triple<String, String, String>> {
 
 private class TtsHolder(context: Context) {
     var engine: TextToSpeech? = null
+    var initFailed: Boolean = false
 
     init {
-        engine = TextToSpeech(context) { status ->
+        engine = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                runCatching { engine?.language = Locale.US }
+                runCatching {
+                    val res = engine?.setLanguage(Locale.US)
+                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine?.setLanguage(Locale.UK)
+                    }
+                }
+            } else {
+                initFailed = true
             }
         }
     }
 
-    fun speak(text: String) {
-        runCatching { engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lumen-words") }
+    /** Returns false when no usable TTS engine / voice is available so the UI can explain why. */
+    fun speak(text: String): Boolean {
+        val e = engine ?: return false
+        return runCatching {
+            e.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lumen-words") == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
     }
 
     fun shutdown() {
@@ -593,6 +605,9 @@ private fun CardsPane(
         return
     }
     var pronResult by remember { mutableStateOf<String?>(null) }
+    var ttsHint by remember { mutableStateOf<String?>(null) }
+    val ttsUnavailable = tr(lang, "Speech engine unavailable — install or update a TTS engine and English voice data", "语音引擎不可用，请安装或更新系统语音引擎与英语语音包")
+    val pronUnavailable = tr(lang, "Speech recognition is unavailable on this device", "此设备没有可用的语音识别服务")
     val pronLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val heard = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
         val word = current.word
@@ -629,7 +644,9 @@ private fun CardsPane(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Text(if (hasCloze) clozeFront(current.word) else current.word, style = MaterialTheme.typography.displayMedium, textAlign = TextAlign.Center)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { tts.speak(sayText) }) { Text(tr(lang, "Speak", "发音")) }
+                        TextButton(onClick = {
+                            if (!tts.speak(sayText)) ttsHint = ttsUnavailable else ttsHint = null
+                        }) { Text(tr(lang, "Speak", "发音")) }
                         TextButton(onClick = {
                             runCatching {
                                 pronLauncher.launch(
@@ -638,11 +655,16 @@ private fun CardsPane(
                                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                                     }
                                 )
+                            }.onFailure {
+                                pronResult = pronUnavailable
                             }
                         }) { Text(tr(lang, "Practice", "跟读")) }
                     }
                     if (pronResult != null) {
                         Text(pronResult!!, style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                    }
+                    if (ttsHint != null) {
+                        Text(ttsHint!!, style = MaterialTheme.typography.bodySmall, color = cs.error, textAlign = TextAlign.Center)
                     }
                     Text(tr(lang, "Tap card to reveal", "点卡片显示释义"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
@@ -650,7 +672,9 @@ private fun CardsPane(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Text(if (hasCloze) clozeBack(current.word) else current.word, style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { tts.speak(sayText) }) { Text(tr(lang, "Speak", "发音")) }
+                        TextButton(onClick = {
+                            if (!tts.speak(sayText)) ttsHint = ttsUnavailable else ttsHint = null
+                        }) { Text(tr(lang, "Speak", "发音")) }
                         TextButton(onClick = {
                             runCatching {
                                 pronLauncher.launch(
@@ -659,11 +683,16 @@ private fun CardsPane(
                                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                                     }
                                 )
+                            }.onFailure {
+                                pronResult = pronUnavailable
                             }
                         }) { Text(tr(lang, "Practice", "跟读")) }
                     }
                     if (pronResult != null) {
                         Text(pronResult!!, style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                    }
+                    if (ttsHint != null) {
+                        Text(ttsHint!!, style = MaterialTheme.typography.bodySmall, color = cs.error, textAlign = TextAlign.Center)
                     }
                     if (current.meaning.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
@@ -698,6 +727,8 @@ private fun QuizPane(lang: Lang, words: List<VocabWord>, onResult: (Int, Boolean
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val tts = rememberTtsHolder()
+    var ttsHint by remember { mutableStateOf<String?>(null) }
+    val ttsUnavailable = tr(lang, "Speech engine unavailable — install or update a TTS engine and English voice data", "语音引擎不可用，请安装或更新系统语音引擎与英语语音包")
     if (words.size < 2) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(tr(lang, "Add at least 2 words", "至少添加 2 个单词"), style = MaterialTheme.typography.headlineMedium)
@@ -743,6 +774,10 @@ private fun QuizPane(lang: Lang, words: List<VocabWord>, onResult: (Int, Boolean
             compact = true,
         )
         Spacer(Modifier.height(10.dp))
+        ttsHint?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.error)
+            Spacer(Modifier.height(6.dp))
+        }
         when (quizMode) {
             1 -> {
                 val cardShape = RoundedCornerShape(tokens.large)
@@ -797,9 +832,13 @@ private fun QuizPane(lang: Lang, words: List<VocabWord>, onResult: (Int, Boolean
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(tr(lang, "Listen and choose the meaning", "听发音，选择释义"), style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
                         Spacer(Modifier.height(10.dp))
-                        WordActionButton(tr(lang, "Play pronunciation", "播放发音"), primary = false) { tts.speak(quizWord.word) }
+                        WordActionButton(tr(lang, "Play pronunciation", "播放发音"), primary = false) {
+                            if (!tts.speak(quizWord.word)) ttsHint = ttsUnavailable else ttsHint = null
+                        }
                         Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = { tts.speak(quizWord.word) }) {
+                        TextButton(onClick = {
+                            if (!tts.speak(quizWord.word)) ttsHint = ttsUnavailable else ttsHint = null
+                        }) {
                             Text(tr(lang, "Replay", "再听一次"), color = cs.primary)
                         }
                     }
@@ -831,7 +870,9 @@ private fun QuizPane(lang: Lang, words: List<VocabWord>, onResult: (Int, Boolean
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(quizWord.word, style = MaterialTheme.typography.displayMedium, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                        TextButton(onClick = { tts.speak(quizWord.word) }) { Text(tr(lang, "Speak", "发音")) }
+                        TextButton(onClick = {
+                            if (!tts.speak(quizWord.word)) ttsHint = ttsUnavailable else ttsHint = null
+                        }) { Text(tr(lang, "Speak", "发音")) }
                     }
                 }
                 Spacer(Modifier.height(12.dp))

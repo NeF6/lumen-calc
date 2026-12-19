@@ -2,6 +2,7 @@ package com.lumen.calc
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
@@ -97,7 +98,7 @@ import kotlin.math.roundToInt
 enum class Lang { EN, ZH }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 private enum class Stage { LANGUAGE, TERMS, GUIDE, MAIN }
-private enum class MainTab { CALC, PRESETS, NOTES, WORDS, SETTINGS }
+private enum class MainTab { CALC, PRESETS, NOTES, WORDS, FOCUS, TODOS, SETTINGS }
 
 internal fun tr(lang: Lang, en: String, zh: String): String = if (lang == Lang.EN) en else zh
 
@@ -124,6 +125,10 @@ private class Prefs(context: Context) {
     var uiStyle: UiStyle
         get() = runCatching { UiStyle.valueOf(sp.getString("uiStyle", "ROUNDED") ?: "ROUNDED") }.getOrDefault(UiStyle.ROUNDED)
         set(value) = sp.edit().putString("uiStyle", value.name).apply()
+
+    var keyOutlines: Boolean
+        get() = if (sp.contains("keyOutlines")) sp.getBoolean("keyOutlines", false) else uiStyle == UiStyle.SHARP
+        set(value) = sp.edit().putBoolean("keyOutlines", value).apply()
 
     var piDigits: Int
         get() = sp.getInt("piDigits", 15)
@@ -163,6 +168,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
     var fontWeight by remember(fontId) { mutableStateOf(prefs.fontWeightFor(fontId)) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var uiStyle by remember { mutableStateOf(prefs.uiStyle) }
+    var keyOutlines by remember { mutableStateOf(prefs.keyOutlines) }
     var piDigits by remember { mutableStateOf(prefs.piDigits) }
     var palette by remember { mutableStateOf(prefs.palette) }
     var textScale by remember { mutableStateOf(prefs.textScale) }
@@ -185,6 +191,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
     CompositionLocalProvider(
         LocalStyleTokens provides tokens,
         LocalUiStyle provides uiStyle,
+        LocalKeyOutlines provides keyOutlines,
         LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale),
     ) {
         LumenTheme(
@@ -247,6 +254,8 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false) {
                             onFontWeightChange = { fontWeight = it; prefs.setFontWeight(fontId, it) },
                             onThemeChange = { themeMode = it; prefs.themeMode = it },
                             onStyleChange = { uiStyle = it; prefs.uiStyle = it },
+                            keyOutlines = keyOutlines,
+                            onKeyOutlinesChange = { keyOutlines = it; prefs.keyOutlines = it },
                             palette = palette,
                             onPaletteChange = { palette = it; prefs.palette = it },
                             textScale = textScale,
@@ -411,14 +420,16 @@ private fun KeyButton(
     foreground: Color,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val shape = RoundedCornerShape(tokens.button)
+    val outlined = LocalKeyOutlines.current
     Box(
         modifier = modifier
             .height(56.dp)
             .clip(shape)
             .background(background)
-            .sharpOutline(shape)
+            .then(if (outlined) Modifier.border(BorderStroke(1.dp, cs.outlineVariant), shape) else Modifier)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -588,6 +599,8 @@ private fun MainScreen(
     onFontWeightChange: (Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onStyleChange: (UiStyle) -> Unit,
+    keyOutlines: Boolean,
+    onKeyOutlinesChange: (Boolean) -> Unit,
     palette: AppPalette,
     onPaletteChange: (AppPalette) -> Unit,
     textScale: Float,
@@ -608,6 +621,8 @@ private fun MainScreen(
                 "notes" -> MainTab.NOTES
                 "words" -> MainTab.WORDS
                 "presets" -> MainTab.PRESETS
+                "focus" -> MainTab.FOCUS
+                "todos" -> MainTab.TODOS
                 "settings" -> MainTab.SETTINGS
                 else -> MainTab.CALC
             }
@@ -646,6 +661,8 @@ private fun MainScreen(
                 MainTab.PRESETS -> PresetsScreen(lang, piDigits, onPiDigitsChange)
                 MainTab.NOTES -> NotesScreen(lang)
                 MainTab.WORDS -> WordsScreen(lang)
+                MainTab.FOCUS -> FocusTimerScreen(lang)
+                MainTab.TODOS -> TodosScreen(lang)
                 MainTab.SETTINGS -> SettingsScreen(
                     lang = lang,
                     currentFont = currentFont,
@@ -657,6 +674,8 @@ private fun MainScreen(
                     onFontWeightChange = onFontWeightChange,
                     onThemeChange = onThemeChange,
                     onStyleChange = onStyleChange,
+                    keyOutlines = keyOutlines,
+                    onKeyOutlinesChange = onKeyOutlinesChange,
                     onPaletteChange = onPaletteChange,
                     textScale = textScale,
                     onTextScaleChange = onTextScaleChange,
@@ -768,27 +787,29 @@ private fun FloatingDock(tab: MainTab, lang: Lang, modifier: Modifier = Modifier
         border = if (style == UiStyle.SHARP) BorderStroke(1.dp, cs.outlineVariant) else null,
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DockItem(tab == MainTab.CALC, R.drawable.ic_calc, tr(lang, "Calculate", "计算"), style == UiStyle.ROUNDED) { onSelect(MainTab.CALC) }
-            DockItem(tab == MainTab.PRESETS, R.drawable.ic_presets, tr(lang, "Presets", "预设"), style == UiStyle.ROUNDED) { onSelect(MainTab.PRESETS) }
-            DockItem(tab == MainTab.NOTES, R.drawable.ic_note, tr(lang, "Notes", "笔记"), style == UiStyle.ROUNDED) { onSelect(MainTab.NOTES) }
-            DockItem(tab == MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词"), style == UiStyle.ROUNDED) { onSelect(MainTab.WORDS) }
-            DockItem(tab == MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置"), style == UiStyle.ROUNDED) { onSelect(MainTab.SETTINGS) }
+            DockItem(tab == MainTab.CALC, R.drawable.ic_calc, tr(lang, "Calculate", "计算"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.CALC) }
+            DockItem(tab == MainTab.PRESETS, R.drawable.ic_presets, tr(lang, "Presets", "预设"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.PRESETS) }
+            DockItem(tab == MainTab.NOTES, R.drawable.ic_note, tr(lang, "Notes", "笔记"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.NOTES) }
+            DockItem(tab == MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.WORDS) }
+            DockItem(tab == MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Focus", "专注"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.FOCUS) }
+            DockItem(tab == MainTab.TODOS, R.drawable.ic_tasks, tr(lang, "To-do", "待办"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.TODOS) }
+            DockItem(tab == MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.SETTINGS) }
         }
     }
 }
 
 @Composable
-private fun DockItem(selected: Boolean, icon: Int, label: String, rounded: Boolean, onClick: () -> Unit) {
+private fun DockItem(selected: Boolean, icon: Int, label: String, rounded: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val shape = if (rounded) CircleShape else RoundedCornerShape(tokens.dockButton)
     Box(
-        modifier = Modifier
-            .size(48.dp)
+        modifier = modifier
+            .height(46.dp)
             .clip(shape)
             .background(if (selected) cs.primary else Color.Transparent)
             .clickable(onClick = onClick),
@@ -798,7 +819,7 @@ private fun DockItem(selected: Boolean, icon: Int, label: String, rounded: Boole
             painter = painterResource(icon),
             contentDescription = label,
             tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(21.dp),
         )
     }
 }
@@ -831,6 +852,8 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
     var justEvaluated by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf(false) }
     var memory by rememberSaveable { mutableStateOf("") }
+    var scanMessage by remember { mutableStateOf<String?>(null) }
+    var captureUri by remember { mutableStateOf<Uri?>(null) }
 
     val preview = remember(expression, degrees) {
         if (expression.isBlank()) "" else runCatching { CalcEngine.evaluate(expression, degrees) }.getOrNull()?.let { CalcEngine.format(it) }.orEmpty()
@@ -839,17 +862,32 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
         if (expression.isBlank()) emptyList()
         else runCatching { CalcEngine.evaluate(expression, degrees) }.getOrNull()?.let { altResults(it) } ?: emptyList()
     }
-    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            Ocr.recognizeUri(context, uri) { text ->
-                val cleaned = Ocr.sanitizeExpression(text)
-                if (cleaned.isNotBlank()) {
-                    expression = cleaned
+    fun runScan(uri: Uri) {
+        scanMessage = tr(lang, "Reading the photo…", "正在识别图片…")
+        Ocr.recognizeUri(
+            context, uri,
+            onText = { text ->
+                val expr = Ocr.extractExpression(text)
+                if (expr != null) {
+                    expression = expr
                     error = false
                     justEvaluated = false
+                    scanMessage = tr(lang, "Recognized: $expr", "已识别：$expr")
+                } else {
+                    scanMessage = tr(lang, "No math expression found. Try a clearer, close-up photo.", "没识别到算式，换一张更清晰、更近的照片试试。")
                 }
-            }
-        }
+            },
+            onError = { msg ->
+                scanMessage = tr(lang, "OCR failed: $msg", "识别失败：$msg")
+            },
+        )
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) runScan(uri)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = captureUri
+        if (ok && uri != null) runScan(uri)
     }
 
     fun appendToken(token: String) {
@@ -1019,9 +1057,30 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
                     justEvaluated = false
                 }
             }
-            SmallChip(tr(lang, "Scan", "拍照")) {
-                runCatching { scanLauncher.launch("image/*") }
+            SmallChip(tr(lang, "Camera", "拍照")) {
+                runCatching {
+                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                    val file = File(dir, "scan_capture.jpg").apply { createNewFile() }
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    captureUri = uri
+                    cameraLauncher.launch(uri)
+                }.onFailure {
+                    scanMessage = tr(lang, "Camera is not available", "无法打开相机")
+                }
             }
+            SmallChip(tr(lang, "Gallery", "相册")) {
+                runCatching { galleryLauncher.launch("image/*") }.onFailure {
+                    scanMessage = tr(lang, "Cannot open the gallery", "无法打开相册")
+                }
+            }
+        }
+        scanMessage?.let { msg ->
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.primary,
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+            )
         }
 
         if (scientific) {
@@ -1041,6 +1100,7 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
                         Modifier
                             .clip(RoundedCornerShape(tokens.small))
                             .background(cs.surfaceVariant.copy(alpha = 0.65f))
+                            .then(if (LocalKeyOutlines.current) Modifier.border(BorderStroke(1.dp, cs.outlineVariant), RoundedCornerShape(tokens.small)) else Modifier)
                             .clickable { press(token) }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                     ) {
@@ -1934,7 +1994,13 @@ private fun NotesScreen(lang: Lang) {
             }
             SmallChip(tr(lang, "OCR", "识字")) {
                 val bmp = renderBitmap()
-                if (bmp != null) Ocr.recognizeBitmap(bmp) { text -> ocrText = text }
+                if (bmp != null) {
+                    Ocr.recognizeBitmap(
+                        bmp,
+                        onText = { text -> ocrText = text },
+                        onError = { msg -> ocrText = tr(lang, "OCR failed: $msg", "识别失败：$msg") },
+                    )
+                }
             }
             SmallChip(tr(lang, "PDF", "PDF")) { exportPdf() }
             SmallChip(tr(lang, "Export", "导出")) { exportPage() }
@@ -2281,6 +2347,8 @@ private fun SettingsScreen(
     onFontWeightChange: (Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onStyleChange: (UiStyle) -> Unit,
+    keyOutlines: Boolean,
+    onKeyOutlinesChange: (Boolean) -> Unit,
     onPaletteChange: (AppPalette) -> Unit,
     textScale: Float,
     onTextScaleChange: (Float) -> Unit,
@@ -2378,6 +2446,14 @@ private fun SettingsScreen(
             options = listOf(tr(lang, "Rounded", "圆润"), tr(lang, "Sharp", "方正")),
             selected = if (style == UiStyle.ROUNDED) 0 else 1,
             onSelect = { onStyleChange(if (it == 0) UiStyle.ROUNDED else UiStyle.SHARP) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        SectionLabel(tr(lang, "Key outlines", "按键描边"))
+        SegmentedToggle(
+            options = listOf(tr(lang, "Outlined", "带描边"), tr(lang, "Plain", "无描边")),
+            selected = if (keyOutlines) 0 else 1,
+            onSelect = { onKeyOutlinesChange(it == 0) },
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -2513,7 +2589,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text("Lumen Calc · 2.1", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("Lumen Calc · 2.2", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2523,7 +2599,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.1
+            Lumen Calc 2.2
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
