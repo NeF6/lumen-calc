@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="science"
+        android:enabled="true"
+        android:icon="@drawable/ic_calc"
+        android:shortcutShortLabel="@string/sc_science"
+        android:shortcutLongLabel="@string/sc_science_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="calc" />
+            <extra android:name="sci" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="notes"
+        android:enabled="true"
+        android:icon="@drawable/ic_note"
+        android:shortcutShortLabel="@string/sc_notes"
+        android:shortcutLongLabel="@string/sc_notes_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="notes" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="words"
+        android:enabled="true"
+        android:icon="@drawable/ic_word"
+        android:shortcutShortLabel="@string/sc_words"
+        android:shortcutLongLabel="@string/sc_words_long">
+        <intent
+            android:action="com.lumen.calc.OPEN_TAB"
+            android:targetPackage="com.lumen.calc"
+            android:targetClass="com.lumen.calc.MainActivity">
+            <extra android:name="tab" android:value="words" />
+        </intent>
+    </shortcut>
+</shortcuts>

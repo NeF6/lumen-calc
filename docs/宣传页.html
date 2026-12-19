@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen Calc 2.0 — 安静而强大的一款计算器</title>
+<style>
+  :root {
+    --bg: #f4f2ec; --surface: #fbfaf7; --ink: #1b1c1a; --muted: #55534d;
+    --line: #d3cfc6; --green: #1e5b46; --green-soft: #d2e8db; --amber: #8a6a3b;
+    --radius: 26px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
+  header { padding: 56px 0 34px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+    background: var(--green-soft); color: var(--green); font-size: 13px; font-weight: 600; letter-spacing: .04em;
+  }
+  h1 { font-size: clamp(40px, 8vw, 76px); line-height: 1.04; letter-spacing: -0.03em; margin: 22px 0 14px; font-weight: 700; }
+  h1 em { font-style: normal; color: var(--green); }
+  .lead { font-size: clamp(17px, 2.4vw, 21px); color: var(--muted); max-width: 640px; margin: 0 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px; background: var(--green); color: #fff;
+    text-decoration: none; font-weight: 600; font-size: 16px; padding: 14px 24px; border-radius: 16px;
+    box-shadow: 0 10px 24px rgba(30,91,70,.22);
+  }
+  .btn.secondary { background: transparent; color: var(--green); border: 1.5px solid var(--green); box-shadow: none; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 16px; }
+  .hero-card {
+    margin: 34px 0 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 26px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px;
+  }
+  .stat strong { display: block; font-size: 34px; letter-spacing: -0.02em; color: var(--green); line-height: 1.1; }
+  .stat span { color: var(--muted); font-size: 14px; }
+  section { padding: 46px 0 6px; }
+  h2 { font-size: clamp(26px, 4.2vw, 38px); letter-spacing: -0.02em; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 22px; max-width: 700px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 22px; padding: 22px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 19px; letter-spacing: -0.01em; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+  .card ul { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+  .card li { margin: 4px 0; }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--green); font-weight: 700; margin-bottom: 8px; }
+  .band { background: var(--green); color: #fff; border-radius: 30px; padding: 34px 26px; margin: 44px 0; }
+  .band h2 { color: #fff; margin-bottom: 10px; }
+  .band p { color: rgba(255,255,255,.82); margin: 0; max-width: 720px; }
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 10px; }
+  .steps li { counter-increment: step; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px 14px 52px; position: relative; font-size: 14.5px; }
+  .steps li::before { content: counter(step); position: absolute; left: 14px; top: 12px; width: 26px; height: 26px; border-radius: 50%; background: var(--green); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  footer { color: var(--muted); font-size: 13px; padding: 34px 0 46px; border-top: 1px solid var(--line); margin-top: 50px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+  code { background: #eae7df; padding: 1px 6px; border-radius: 6px; font-size: .92em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="badge">Lumen Calc · Version 2.0</span>
+    <h1>计算，也可以<br><em>很安静。</em></h1>
+    <p class="lead">一款把计算器、公式预设、草稿白板和背单词装在一起的离线工具。它不催你、不联网、没有广告，只在你需要的时候出现。</p>
+    <div class="cta">
+      <a class="btn" href="LumenCalc-2.0.apk">下载 APK（Android 7.0+）</a>
+      <a class="btn secondary" href="#features">看看功能</a>
+    </div>
+    <p class="meta">约 20 MB · 无账号 · 无广告 · 完全离线 · 含 20 款可切换字体</p>
+    <div class="hero-card">
+      <div class="stat"><strong>3 合 1</strong><span>计算器 · 草稿纸 · 背单词</span></div>
+      <div class="stat"><strong>25 个</strong><span>几何与实用公式，π 精度可选</span></div>
+      <div class="stat"><strong>20 款</strong><span>内置字体，含像素字与中文像素字</span></div>
+      <div class="stat"><strong>SM-2</strong><span>间隔重复复习，支持 Anki 导入</span></div>
+    </div>
+  </header>
+
+  <section id="features">
+    <h2>一个 App，装下每天的「算、写、记」</h2>
+    <p class="sub">原生 Material 3 设计，两种界面风格（圆润 / 方正），五套配色，界面会自动让位给你的内容。</p>
+    <div class="grid">
+      <div class="card">
+        <span class="tag">Calculator</span>
+        <h3>计算器</h3>
+        <p>标准与科学模式、实时预览、历史记录、内存键、复制粘贴。</p>
+        <ul>
+          <li>sin/cos/tan、ln/log、√、x²、x!、π、e、DEG/RAD</li>
+          <li>自动显示分数、π 倍数等备选结果</li>
+          <li>拍照识别算式（离线 ML Kit）</li>
+          <li>历史一键回填，可删除，可复制结果</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="tag">Presets &amp; Tools</span>
+        <h3>预设与工具</h3>
+        <p>圆、圆柱、球、圆锥、长方体……输入半径或高，公式自动算。</p>
+        <ul>
+          <li>25 个公式 + π 精度 8 档可选</li>
+          <li>单位换算：长度/面积/体积/质量/温度/数据</li>
+          <li>文本计算器：<code>20% off 80</code>、<code>today + 30 days</code></li>
+          <li>函数图像（缩放/平移/点读）、程序员模式（进制与位运算）</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="tag">Scratchpad</span>
+        <h3>草稿纸 · 白板</h3>
+        <p>随手写、随手画，自动保存，双指缩放拖动；还能把字变成规整图形。</p>
+        <ul>
+          <li>多页 / 无限画布，橡皮、笔粗、点阵/方格/空白</li>
+          <li>手绘直线与圆自动摆正，框选移动/复制/删除</li>
+          <li>便利贴、场景书签、OCR 识字</li>
+          <li>导出 PNG / PDF 分享</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="tag">Words</span>
+        <h3>背单词</h3>
+        <p>自己输入要背的词，用间隔重复把它们留住。</p>
+        <ul>
+          <li>卡片四键：Again / Hard / Good / Easy</li>
+          <li>选择 / 拼写 / 听音三种测验，技能正确率统计</li>
+          <li>TTS 发音、跟读练习、填空卡、例句</li>
+          <li>分组、收藏、错词本、每日目标、连续打卡、XP 等级</li>
+          <li>CSV / Anki .apkg 导入导出、桌面单词小组件</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="tag">Personal</span>
+        <h3>个性化</h3>
+        <p>让计算器长成你喜欢的样子。</p>
+        <ul>
+          <li>圆润 / 方正两种 UI 风格</li>
+          <li>墨绿 / 海洋 / 玫瑰 / 琥珀 / 跟随壁纸</li>
+          <li>标准 / 大 / 特大字号，深浅色主题</li>
+          <li>20 款字体即点即换，每项真实预览</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="tag">System</span>
+        <h3>系统整合</h3>
+        <p>融入手机，而不是另起一个世界。</p>
+        <ul>
+          <li>长按图标快捷入口、下拉快捷磁贴</li>
+          <li>每日 20:00 复习提醒、桌面小组件</li>
+          <li>横屏 / 平板双栏：左侧主界面 + 右侧草稿纸</li>
+          <li>一键导出 / 导入全部数据备份</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="band">
+      <h2>安静，但不简陋</h2>
+      <p>没有开屏广告，没有账号体系，没有网络权限。所有计算、笔记和单词都留在这台手机上；只有你主动点「拍照识别」「OCR」「跟读」时才会用到系统自带能力。字体全部来自开源字体（OFL / CC0 / MIT），许可在设置里可查。</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>三步开始使用</h2>
+    <ol class="steps">
+      <li>点击上方的「下载 APK」，在手机上安装（需允许「安装未知应用」）。</li>
+      <li>首次打开选 English / 中文，阅读协议并完成 3 步引导。</li>
+      <li>在「预设」里试一个公式，在「草稿纸」写一笔，去「单词」添加你的第一个词。</li>
+    </ol>
+  </section>
+
+  <footer>
+    <span>Lumen Calc 2.0 · com.lumen.calc · Android 7.0+</span>
+    <span>功能清单详见同目录《LumenCalc-功能表.md》</span>
+  </footer>
+</div>
+</body>
+</html>

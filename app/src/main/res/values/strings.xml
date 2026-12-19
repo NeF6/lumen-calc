@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Lumen Calc</string>
+    <string name="sc_science">Science</string>
+    <string name="sc_science_long">Scientific calculator</string>
+    <string name="sc_notes">Scratchpad</string>
+    <string name="sc_notes_long">Open scratchpad</string>
+    <string name="sc_words">Words</string>
+    <string name="sc_words_long">Review words</string>
+</resources>

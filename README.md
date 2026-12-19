@@ -1,0 +1,90 @@
+# Lumen Calc
+
+**一个安静、顺手、什么都能算的计算器 / 草稿白板 / 背单词应用。**
+
+A calm, offline calculator with formula presets, a handwriting scratchpad and a spaced-repetition vocabulary trainer — built with Kotlin and Jetpack Compose (Material 3).
+
+[![Android](https://img.shields.io/badge/Android-7.0%2B-3ddc84?logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7f52ff?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4)](https://developer.android.com/jetpack/compose)
+[![License](https://img.shields.io/badge/License-MIT-1e5b46)](LICENSE)
+
+## ✨ 特性
+
+- **计算器**：标准 / 科学模式、实时预览、历史记录（回填 / 删除）、内存键 MC/MR/M+/M−、复制粘贴、分数与 π 倍数备选结果、拍照识别算式（离线 OCR）
+- **预设与工具**：25 个几何 / 实用公式（圆、圆柱、球、圆锥、长方体、勾股、扇形、折扣、单利、BMI、小费分账、单价……），π 精度 8 档可选；单位换算（长度 / 面积 / 体积 / 质量 / 温度 / 数据大小）；文本计算器；函数图像；程序员模式（进制 / 位运算）
+- **草稿纸 / 白板**：单指书写、双指缩放平移、多页与无限画布、橡皮擦、笔粗、图形自动摆正、框选移动 / 复制 / 删除、场景书签、便利贴、OCR 识字、PNG / PDF 导出
+- **背单词**：自建词库、间隔重复（Again / Hard / Good / Easy）、填空卡、例句、TTS 发音、跟读练习、选择 / 拼写 / 听音三种测验、分组 / 收藏 / 错词、每日目标 / 连续打卡 / XP 成就、Anki `.apkg` 与 CSV 导入导出、桌面小组件
+- **个性化**：圆润 / 方正两种 UI 风格、5 套配色（含 Material You 跟随壁纸）、3 档字号、深 / 浅 / 跟随系统主题、20 款可切换字体（含像素字与中文像素字）
+- **系统整合**：桌面快捷方式、快捷设置磁贴、每日提醒、桌面小组件、JSON 备份 / 恢复、横屏 / 平板双栏
+
+> 应用**不申请网络权限**，所有数据保存在本机。OCR / 朗读 / 跟读使用系统或内置的离线能力。
+
+功能总表见 [docs/功能表.md](docs/功能表.md)，可视化宣传页见 [docs/宣传页.html](docs/宣传页.html)。
+
+## 📱 下载
+
+- **Release**：在仓库的 Releases 页面下载最新 APK（`app-debug.apk` 或签名的 release 包）。
+- 也可以自行构建（见下）。
+
+环境要求：Android 7.0（API 24）及以上；targetSdk 36。
+
+## 🛠 构建
+
+需要 JDK 17、Android SDK（Platform 36、Build-Tools 36.0.0）。
+
+```bash
+git clone https://github.com/NeF6/lumen-calc.git
+cd lumen-calc
+./gradlew :app:assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+或使用 Android Studio（Ladybug 及以上，AGP 9.0.1 / Gradle 9.1.0）。
+
+> 在 ARM64（aarch64）Linux / Termux 上构建时，AGP 自带的 x86_64 `aapt2` 无法运行，可参考 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 的替换说明。
+
+## 🧱 技术栈
+
+- Kotlin 2.3 · Jetpack Compose · Material 3（Compose BOM 2026.03.01）
+- 单 Activity + Compose 状态驱动界面，`AnimatedContent` 页面转场
+- 自研递归下降表达式解析器（标准 / 科学计算）
+- 简化 SM-2 间隔重复调度；`SharedPreferences` + JSON 本地存储
+- ML Kit Text Recognition（离线 OCR，内置模型）
+- Android `TextToSpeech` 与 `RecognizerIntent`（发音 / 跟读）
+- AlarmManager 提醒（可选）、AppWidget、FileProvider、Quick Settings Tile
+
+## 🗂 项目结构
+
+```
+app/src/main/kotlin/com/lumen/calc/
+  MainActivity.kt   入口，启用 edge-to-edge，读取快捷方式参数
+  Theme.kt          配色（5 套）、字号、圆润 / 方正形状令牌、字体
+  Fonts.kt          20 款字体的资源映射与 FontFamily 缓存
+  Calc.kt           表达式解析、公式预设、单位换算、文本计算、函数求值
+  App.kt            引导、主界面（悬浮底栏 / 双栏）、计算器、预设、草稿纸、设置
+  Words.kt          背单词（SM-2、卡片 / 测验 / 词库、CSV / Anki 导入、TTS、跟读）
+  Scratch.kt        草稿纸与便利贴的 JSON 存储
+  Ocr.kt            ML Kit 文字识别封装
+  Reminder.kt       提醒 AlarmManager、开机接收器、桌面小组件
+  Backup.kt         JSON 备份 / 恢复
+  Tile.kt           快捷设置磁贴
+  Words.kt / ...
+app/src/main/res/font/    打包的 20 款字体
+docs/                     功能表、宣传页、开发说明
+licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
+```
+
+## 🔤 字体与第三方许可
+
+随应用打包的 20 款开源字体（Abel、Kelly Slab、Stalinist One、Nova Mono、Rationale、Kode Mono、Poiret One、Wire One、Turret Road、Josefin Sans、Jost、League Spartan、Dosis、Italiana、Z Labs Pixel 12px、Z Labs RoundPix 16px / 12px、Terrarum Sans Bitmap、Mno16、Micro 5）遵循各自原始许可，许可证全文见 [licenses/fonts/](licenses/fonts/)。
+
+其他第三方组件（Jetpack Compose、ML Kit 等）说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 📄 License
+
+代码以 [MIT License](LICENSE) 发布。字体与第三方依赖按各自许可使用（见上）。
+
+## 🤝 参与
+
+欢迎 Issue 和 PR：可以提交 bug、新的公式预设、单位类别、语言翻译或 UI 细节改进。请保持代码风格与现有 Compose 设计令牌一致；提交前至少保证 `./gradlew :app:assembleDebug` 通过。
