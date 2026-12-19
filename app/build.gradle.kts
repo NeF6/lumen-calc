@@ -24,6 +24,18 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
+  flavorDimensions += "edition"
+  productFlavors {
+    create("standard") {
+      dimension = "edition"
+    }
+    create("ai") {
+      dimension = "edition"
+      applicationIdSuffix = ".ai"
+      versionCode = 10101
+      versionName = "10.1.1"
+    }
+  }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17

@@ -98,7 +98,7 @@ import kotlin.math.roundToInt
 enum class Lang { EN, ZH }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 private enum class Stage { LANGUAGE, TERMS, GUIDE, MAIN }
-private enum class MainTab { CALC, PRESETS, NOTES, WORDS, FOCUS, TODOS, SETTINGS }
+private enum class MainTab { CALC, PRESETS, NOTES, WORDS, FOCUS, TODOS, AI, SETTINGS }
 
 internal fun tr(lang: Lang, en: String, zh: String): String = if (lang == Lang.EN) en else zh
 
@@ -624,6 +624,8 @@ private fun MainScreen(
     initialTab: String?,
     initialScientific: Boolean,
 ) {
+    val context = LocalContext.current
+    val aiEnabled = context.packageName.endsWith(".ai")
     var tab by remember {
         mutableStateOf(
             when (initialTab) {
@@ -632,13 +634,13 @@ private fun MainScreen(
                 "presets" -> MainTab.PRESETS
                 "focus", "clock", "time" -> MainTab.FOCUS
                 "todos" -> MainTab.TODOS
+                "ai" -> if (aiEnabled) MainTab.AI else MainTab.CALC
                 "settings" -> MainTab.SETTINGS
                 else -> MainTab.CALC
             }
         )
     }
     val cs = MaterialTheme.colorScheme
-    val context = LocalContext.current
     val timeHub = remember { TimeHubState(context) }
     LaunchedEffect(lang) {
         while (true) {
@@ -682,6 +684,7 @@ private fun MainScreen(
                 MainTab.NOTES -> NotesScreen(lang)
                 MainTab.WORDS -> WordsScreen(lang)
                 MainTab.FOCUS -> TimeScreen(lang, timeHub)
+                MainTab.AI -> if (aiEnabled) AiChatScreen(lang) else CalculatorScreen(lang, hapticsEnabled, initialScientific)
                 MainTab.TODOS -> TodosScreen(
                     lang = lang,
                     onFocusTask = { title ->
@@ -790,6 +793,7 @@ private fun MainScreen(
             FloatingDock(
                 tab = tab,
                 lang = lang,
+                showAi = aiEnabled,
                 modifier = Modifier.fillMaxWidth(),
                 onSelect = {
                     tab = it
@@ -801,7 +805,7 @@ private fun MainScreen(
 }
 
 @Composable
-private fun FloatingDock(tab: MainTab, lang: Lang, modifier: Modifier = Modifier, onSelect: (MainTab) -> Unit) {
+private fun FloatingDock(tab: MainTab, lang: Lang, showAi: Boolean, modifier: Modifier = Modifier, onSelect: (MainTab) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val style = LocalUiStyle.current
     val tokens = LocalStyleTokens.current
@@ -826,6 +830,9 @@ private fun FloatingDock(tab: MainTab, lang: Lang, modifier: Modifier = Modifier
             DockItem(tab == MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.WORDS) }
             DockItem(tab == MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Clock", "时钟"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.FOCUS) }
             DockItem(tab == MainTab.TODOS, R.drawable.ic_tasks, tr(lang, "To-do", "待办"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.TODOS) }
+            if (showAi) {
+                DockItem(tab == MainTab.AI, R.drawable.ic_ai, tr(lang, "AI", "AI"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.AI) }
+            }
             DockItem(tab == MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.SETTINGS) }
         }
     }
@@ -2656,7 +2663,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text("Lumen Calc · 2.3.067", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.1.1" else "Lumen Calc · 2.3.067", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -2666,7 +2673,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.067
+            Lumen Calc 2.3.067 / AI 10.1.1
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

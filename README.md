@@ -127,3 +127,22 @@ licenses/fonts/           各字体原始许可证（OFL / CC0 / MIT）
 - 待办与番茄钟联动：待办行点「专注」带入番茄钟，完成后累计待办专注分钟；待办完成时间用于今日统计。
 - 新增桌面快捷方式：时钟、待办。
 - 新增 `lumen_events` 数据并纳入备份；新增 `TimerAlarmReceiver` 后台提醒接收器。
+
+
+## AI 附加版（10.1.1）
+
+同一仓库里还有一个可选的 **AI 版**（独立包名 `com.lumen.calc.ai`，可与普通版同时安装）：
+
+- 新增 **AI 助手** 标签页：自带 API Key（BYOK）的 OpenAI 兼容聊天客户端
+- 流式回复（SSE）、本地保存对话、多轮上下文、系统提示词
+- 设置内提供 DeepSeek / OpenAI / OpenRouter / Ollama / LM Studio 快捷预设，可填写任意兼容的 Base URL 与模型
+- 仅 AI 版声明 `INTERNET` 权限；普通版继续保持完全离线、不申请网络权限
+- 支持局域网 `http://` 端点（Ollama / LM Studio），公网服务请使用 https
+- API Key 只保存在应用私有 SharedPreferences（不参与 JSON 备份导出）
+
+```bash
+./gradlew :app:assembleStandardRelease   # 普通版 2.3.067
+./gradlew :app:assembleAiRelease         # AI 版 10.1.1
+```
+
+AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商；你想要接入 DSH Go、Ollama、LM Studio 等任何暴露 OpenAI 兼容接口的服务，只要在设置里改 Base URL / 模型 / Key 即可。
