@@ -169,3 +169,10 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
   - `calculate` — evaluate expressions with the app's calculator engine.
 - Images are sent as vision input (`image_url` data URL); text/`docx` files are extracted as text. Tool calling and vision require a model that supports them; clear HTTP error hints are shown otherwise.
 - Version 10.2.0 (versionCode 10200) for the AI flavor. Not pushed to GitHub as requested.
+
+
+## AI 10.2.1
+
+- Show model reasoning when the endpoint returns `reasoning_content` / `reasoning` / `thinking`: a collapsible “Reasoning / 思考过程” card appears above the assistant bubble (expanded while streaming, auto-collapsed after completion; click to toggle). Saved with the conversation.
+- The model/provider/reasoning dropdown now uses the app theme (surface colour, outline border, app corner tokens) instead of the default lavender Material menu.
+- Models that do not return reasoning fields simply show no reasoning card.

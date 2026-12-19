@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,6 +107,7 @@ internal data class AiMessage(
     val content: String,
     val display: String? = null,
     val graph: String? = null,
+    val reasoning: String? = null,
 )
 
 internal data class AiProvider(
@@ -257,8 +259,9 @@ internal class AiStore(context: Context) {
                         content = m.optString("content", ""),
                         display = m.optString("display", "").ifBlank { null },
                         graph = m.optString("graph", "").ifBlank { null },
+                        reasoning = m.optString("reasoning", "").ifBlank { null },
                     )
-                }.filter { it.content.isNotBlank() || !it.graph.isNullOrBlank() }
+                }.filter { it.content.isNotBlank() || !it.graph.isNullOrBlank() || !it.reasoning.isNullOrBlank() }
                 AiConversation(
                     id = o.optString("id").ifBlank { newAiId() },
                     title = o.optString("title").ifBlank { "新对话" },
@@ -278,6 +281,7 @@ internal class AiStore(context: Context) {
                     val o = JSONObject().put("role", m.role).put("content", m.content)
                     if (m.display != null) o.put("display", m.display)
                     if (m.graph != null) o.put("graph", m.graph)
+                    if (m.reasoning != null) o.put("reasoning", m.reasoning)
                     msgs.put(o)
                 }
                 arr.put(JSONObject().put("id", c.id).put("title", c.title).put("updatedAt", c.updatedAt).put("messages", msgs))
@@ -495,6 +499,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
             val notes = mutableListOf<String>()
             var graphExpr: String? = null
             val allText = StringBuilder()
+            val allReasoning = StringBuilder()
             fun refreshAssistant() {
                 val content = allText.toString()
                 val display = when {
@@ -506,7 +511,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                     }.trim()
                 }
                 if (assistantIndex < messages.size) {
-                    messages[assistantIndex] = AiMessage("assistant", content, display, graphExpr)
+                    messages[assistantIndex] = AiMessage(
+                        "assistant",
+                        content,
+                        display,
+                        graphExpr,
+                        allReasoning.toString().ifBlank { null },
+                    )
                 }
             }
             try {
@@ -514,10 +525,17 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                 var round = 0
                 while (round < 5) {
                     val payload = buildAiPayload(model, transcript, tools = true, reasoning = reasoningValue)
-                    val result = streamAiChat(base, key, payload) { delta ->
-                        allText.append(delta)
-                        refreshAssistant()
-                    }
+                    val result = streamAiChat(
+                        base, key, payload,
+                        onDelta = { delta ->
+                            allText.append(delta)
+                            refreshAssistant()
+                        },
+                        onReasoning = { chunk ->
+                            allReasoning.append(chunk)
+                            refreshAssistant()
+                        },
+                    )
                     if (result.toolCalls.isEmpty()) break
                     // Assistant message carrying the tool calls.
                     val assistantJson = JSONObject().put("role", "assistant")
@@ -648,6 +666,11 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (String) -> Unit = {}) {
                     expanded = showModelMenu,
                     onDismissRequest = { showModelMenu = false },
                     modifier = Modifier.widthIn(min = 260.dp, max = 320.dp).heightIn(max = 480.dp),
+                    shape = RoundedCornerShape(tokens.large),
+                    containerColor = cs.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
                 ) {
                     Text(
                         tr(lang, "Providers", "提供方"),
@@ -1041,22 +1064,58 @@ private fun AiBubble(msg: AiMessage, showCursor: Boolean, onOpenGraph: (String) 
     val tokens = LocalStyleTokens.current
     val isUser = msg.role == "user"
     val shown = msg.display ?: msg.content
+    val reasoningText = msg.reasoning
+    var reasoningOpen by remember { mutableStateOf(showCursor) }
+    LaunchedEffect(showCursor) {
+        if (!showCursor) reasoningOpen = false
+    }
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-        Box(
-            Modifier
-                .widthIn(max = 330.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(if (isUser) cs.primaryContainer else cs.surfaceVariant.copy(alpha = 0.62f))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            Text(
-                if (shown.isEmpty() && showCursor) "…" else shown,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
-            )
+        if (!isUser && !reasoningText.isNullOrBlank()) {
+            Column(
+                Modifier
+                    .widthIn(max = 330.dp)
+                    .clip(RoundedCornerShape(tokens.card))
+                    .background(cs.surfaceVariant.copy(alpha = 0.35f))
+                    .clickable { reasoningOpen = !reasoningOpen }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (showCursor) tr(lang, "Thinking…", "思考中…") else tr(lang, "Reasoning", "思考过程"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (reasoningOpen) "▾" else "▸", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                }
+                if (reasoningOpen) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        reasoningText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        if (shown.isNotEmpty() || showCursor || isUser) {
+            Box(
+                Modifier
+                    .widthIn(max = 330.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (isUser) cs.primaryContainer else cs.surfaceVariant.copy(alpha = 0.62f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    if (shown.isEmpty() && showCursor) "…" else shown,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
+                )
+            }
         }
         msg.graph?.let { expr ->
             Spacer(Modifier.height(6.dp))
@@ -1661,11 +1720,33 @@ private fun jsonError(body: String): String = runCatching {
     }
 }.getOrDefault(body.take(240).ifBlank { "unknown error" })
 
+private fun reasoningFrom(obj: JSONObject?): String {
+    if (obj == null) return ""
+    for (key in listOf("reasoning_content", "reasoning", "thinking")) {
+        if (!obj.isNull(key)) {
+            val v = obj.opt(key)
+            if (v is String && v.isNotEmpty()) return v
+        }
+    }
+    val details = obj.optJSONArray("reasoning_details")
+    if (details != null) {
+        val sb = StringBuilder()
+        for (i in 0 until details.length()) {
+            val d = details.optJSONObject(i) ?: continue
+            val t = d.optString("text").ifBlank { d.optString("summary") }
+            if (t.isNotEmpty()) sb.append(t)
+        }
+        if (sb.isNotEmpty()) return sb.toString()
+    }
+    return ""
+}
+
 private suspend fun streamAiChat(
     baseUrl: String,
     apiKey: String,
     payload: JSONObject,
     onDelta: (String) -> Unit,
+    onReasoning: (String) -> Unit,
 ): StreamResult = withContext(Dispatchers.IO) {
     val url = URL(baseUrl.trimEnd('/') + "/chat/completions")
     val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -1676,7 +1757,7 @@ private suspend fun streamAiChat(
         setRequestProperty("Content-Type", "application/json")
         setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         setRequestProperty("Accept", "text/event-stream")
-        setRequestProperty("User-Agent", "LumenCalcAI/10.2.0")
+        setRequestProperty("User-Agent", "LumenCalcAI/10.2.1")
     }
     try {
         conn.outputStream.use { out -> out.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -1700,6 +1781,8 @@ private suspend fun streamAiChat(
                         // Fallback for endpoints that ignore stream=true.
                         val obj = runCatching { JSONObject(trimmed) }.getOrNull()
                         val message = obj?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        val reasoningText = reasoningFrom(message)
+                        if (reasoningText.isNotEmpty()) onReasoning(reasoningText)
                         val text = message?.optString("content").orEmpty()
                         if (text.isNotEmpty()) {
                             content.append(text)
@@ -1727,6 +1810,8 @@ private suspend fun streamAiChat(
                 val choice = choices.optJSONObject(0) ?: continue
                 val delta = choice.optJSONObject("delta")
                 if (delta != null) {
+                    val reasoningText = reasoningFrom(delta)
+                    if (reasoningText.isNotEmpty()) onReasoning(reasoningText)
                     val text = if (!delta.isNull("content")) delta.optString("content") else ""
                     if (text.isNotEmpty()) {
                         content.append(text)
