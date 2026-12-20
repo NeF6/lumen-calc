@@ -10,8 +10,8 @@ android {
     applicationId = "com.lumen.calc"
     minSdk = 24
     targetSdk = 36
-    versionCode = 19
-    versionName = "2.3.074"
+    versionCode = 20
+    versionName = "2.3.075"
   }
 
   buildTypes {
@@ -32,8 +32,8 @@ android {
     create("ai") {
       dimension = "edition"
       applicationIdSuffix = ".ai"
-      versionCode = 10309
-      versionName = "10.3.9"
+      versionCode = 10400
+      versionName = "10.4.0"
     }
   }
   compileOptions {
@@ -65,4 +65,6 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation("com.google.mlkit:text-recognition:16.0.1")
   debugImplementation(libs.androidx.compose.ui.tooling)
+  testImplementation("junit:junit:4.13.2")
+  testImplementation("org.json:json:20240303")
 }

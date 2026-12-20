@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,10 +87,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -130,6 +133,7 @@ internal data class AiMessage(
     val display: String? = null,
     val graphs: List<String> = emptyList(),
     val reasoning: String? = null,
+    val usage: String? = null,
 )
 
 internal data class AiProvider(
@@ -346,6 +350,7 @@ internal class AiStore(context: Context) {
                         display = m.optString("display", "").ifBlank { null },
                         graphs = gl,
                         reasoning = m.optString("reasoning", "").ifBlank { null },
+                        usage = m.optString("usage", "").ifBlank { null },
                     )
                 }.filter { it.content.isNotBlank() || it.graphs.isNotEmpty() || !it.reasoning.isNullOrBlank() }
                 AiConversation(
@@ -369,6 +374,7 @@ internal class AiStore(context: Context) {
                     if (m.display != null) o.put("display", m.display)
                     if (m.graphs.isNotEmpty()) o.put("graphs", JSONArray(m.graphs))
                     if (m.reasoning != null) o.put("reasoning", m.reasoning)
+                    if (m.usage != null) o.put("usage", m.usage)
                     msgs.put(o)
                 }
                 arr.put(
@@ -397,7 +403,7 @@ private sealed class AiUndo {
     data class Events(val previous: List<CountdownEvent>) : AiUndo()
 }
 
-private val ALL_AI_TOOLS = listOf(
+internal val ALL_AI_TOOLS = listOf(
     "create_vocabulary", "create_todos", "update_vocabulary_word", "get_vocabulary",
     "get_todos", "get_stats", "plot_function", "calculate", "create_event",
     "convert_unit", "date_calc", "create_sticky_note",
@@ -493,6 +499,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val clipboard = LocalClipboardManager.current
     val store = remember { AiStore(context) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -539,11 +546,22 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     var undoConv by remember { mutableStateOf<AiConversation?>(null) }
     var undoConvWasCurrent by remember { mutableStateOf(false) }
     var undoConvMsg by remember { mutableStateOf<String?>(null) }
+    var pendingProviderDelete by remember { mutableStateOf<AiProvider?>(null) }
+    var undoProvider by remember { mutableStateOf<AiProvider?>(null) }
+    var undoProviderWasSelected by remember { mutableStateOf(false) }
+    var undoProviderMsg by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(undoConvMsg) {
         if (undoConvMsg != null) {
             delay(10_000)
             undoConvMsg = null
             undoConv = null
+        }
+    }
+    LaunchedEffect(undoProviderMsg) {
+        if (undoProviderMsg != null) {
+            delay(10_000)
+            undoProviderMsg = null
+            undoProvider = null
         }
     }
 
@@ -625,6 +643,20 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         }
         undoConv = null
         undoConvMsg = null
+    }
+
+    fun undoProviderDelete() {
+        val deleted = undoProvider ?: return
+        if (providers.none { it.id == deleted.id }) {
+            providers.add(deleted)
+            if (undoProviderWasSelected) {
+                selectedProviderId = deleted.id
+                store.selectedProviderId = deleted.id
+            }
+            store.saveProviders(providers)
+        }
+        undoProvider = null
+        undoProviderMsg = null
     }
 
     fun updateProvider(updated: AiProvider) {
@@ -716,33 +748,33 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         }
     }
 
-    fun send(text: String) {
+    fun send(text: String): Boolean {
         val trimmed = text.trim()
         val att = pendingAttachment
-        if ((trimmed.isEmpty() && att == null) || streaming || preparingAttachment) return
+        if ((trimmed.isEmpty() && att == null) || streaming || preparingAttachment) return false
         val p = provider
         if (p == null) {
             error = tr(lang, "Add a provider first.", "请先添加提供方。")
             editingProviderId = null
             screen = "edit"
-            return
+            return false
         }
         if (p.baseUrl.isBlank() || p.model.isBlank()) {
             error = tr(lang, "Base URL and model are required.", "接口地址和模型名不能为空。")
             editingProviderId = p.id
             screen = "edit"
-            return
+            return false
         }
         val local = p.baseUrl.contains("localhost") || p.baseUrl.contains("127.0.0.1")
         if (p.apiKey.isBlank() && !local) {
             error = tr(lang, "Add an API key for this provider.", "请先在提供方里填写 API Key。")
             editingProviderId = p.id
             screen = "edit"
-            return
+            return false
         }
         val userText = when {
             trimmed.isNotEmpty() -> trimmed
-            att == null -> return
+            att == null -> return false
             att.kind == 0 -> tr(lang, "Describe this image.", "请描述这张图片。")
             else -> tr(lang, "Summarise this file.", "请总结这个文件。")
         }
@@ -783,6 +815,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             val graphExprs = mutableListOf<String>()
             val allText = StringBuilder()
             val allReasoning = StringBuilder()
+            var activeTools = enabledTools
+            var includeStreamOptions = true
+            var usagePrompt = 0
+            var usageCompletion = 0
+            var usageTotal = 0
+            var hasUsage = false
+            var networkRetries = 0
             fun refreshAssistant() {
                 val content = allText.toString()
                 val display = when {
@@ -794,12 +833,19 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                     }.trim()
                 }
                 if (assistantIndex < messages.size) {
+                    val usageLabel = when {
+                        !hasUsage -> null
+                        usagePrompt > 0 || usageCompletion > 0 -> tr(lang, "Tokens: input $usagePrompt · output $usageCompletion", "Token：输入 $usagePrompt · 输出 $usageCompletion")
+                        usageTotal > 0 -> tr(lang, "Tokens: $usageTotal", "Token：$usageTotal")
+                        else -> null
+                    }
                     messages[assistantIndex] = AiMessage(
                         "assistant",
                         content,
                         display,
                         graphExprs.toList(),
                         allReasoning.toString().ifBlank { null },
+                        usageLabel,
                     )
                 }
             }
@@ -808,7 +854,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 var usedOcrFallback = false
                 var round = 0
                 while (round < 5) {
-                    val payload = buildAiPayload(model, transcript, enabledTools, reasoningValue)
+                    val payload = buildAiPayload(model, transcript, activeTools, reasoningValue, includeStreamOptions)
                     val result: StreamResult
                     try {
                         result = streamAiChat(
@@ -819,6 +865,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             },
                             onReasoning = { chunk ->
                                 allReasoning.append(chunk)
+                                refreshAssistant()
+                            },
+                            onUsage = { p, c, t ->
+                                hasUsage = true
+                                usagePrompt += p
+                                usageCompletion += c
+                                usageTotal += t
                                 refreshAssistant()
                             },
                         )
@@ -835,6 +888,26 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             transcript = buildTranscript(model, fallbackHistory, null, compat)
                             round = 0
                             refreshAssistant()
+                            continue
+                        }
+                        val errMsg = e.message.orEmpty()
+                        if (includeStreamOptions && errMsg.contains("HTTP 400") &&
+                            (errMsg.contains("stream_options", true) || errMsg.contains("stream option", true) || errMsg.contains("usage", true))) {
+                            includeStreamOptions = false
+                            continue
+                        }
+                        if (activeTools.isNotEmpty() && errMsg.contains("HTTP 400") &&
+                            (errMsg.contains("tool", true) || errMsg.contains("function", true))) {
+                            activeTools = emptySet()
+                            notes.add(tr(lang, "This model/endpoint rejected tool calling; retried as a normal chat.", "当前模型/接口不支持工具调用，已自动切换为普通对话重试。"))
+                            refreshAssistant()
+                            continue
+                        }
+                        if (networkRetries < 1 && (e is SocketTimeoutException ||
+                                errMsg.contains("HTTP 5") || errMsg.contains("timed out", true) ||
+                                errMsg.contains("Connection reset", true) || errMsg.contains("Failed to connect", true))) {
+                            networkRetries++
+                            delay(800)
                             continue
                         }
                         throw e
@@ -905,36 +978,97 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 persistCurrent()
             }
         }
+        return true
+    }
+
+    fun extractUserText(msg: AiMessage): String {
+        val d = msg.display
+        return if (d != null && (d.startsWith("📷 ") || d.startsWith("📎 "))) {
+            d.substringAfter('\n', "").ifBlank { msg.content }
+        } else {
+            msg.content
+        }
+    }
+
+    fun retryLast() {
+        if (streaming) return
+        val lastUserIdx = messages.indexOfLast { it.role == "user" }
+        if (lastUserIdx < 0) return
+        val snapshot = messages.toList()
+        val text = extractUserText(messages[lastUserIdx])
+        while (messages.size > lastUserIdx) messages.removeAt(messages.lastIndex)
+        val ok = send(text)
+        if (!ok) {
+            messages.clear()
+            messages.addAll(snapshot)
+            persistCurrent()
+        }
+    }
+
+    fun editUserMessage(index: Int) {
+        if (streaming || index !in messages.indices) return
+        val msg = messages[index]
+        if (msg.role != "user") return
+        val text = extractUserText(msg)
+        while (messages.size > index) messages.removeAt(messages.lastIndex)
+        input = text
+        error = null
+        pendingAttachment = null
+        persistCurrent()
     }
 
     if (screen == "providers") {
-        AiProvidersScreen(
-            lang = lang,
-            providers = providers,
-            selectedId = provider?.id,
-            onSelect = { p ->
-                selectedProviderId = p.id
-                store.selectedProviderId = p.id
-                screen = "chat"
-            },
-            onEdit = { p ->
-                editingProviderId = p.id
-                screen = "edit"
-            },
-            onAdd = {
-                editingProviderId = null
-                screen = "edit"
-            },
-            onDelete = { p ->
-                providers.removeAll { it.id == p.id }
-                store.saveProviders(providers)
-                if (selectedProviderId == p.id) {
-                    selectedProviderId = providers.firstOrNull()?.id
-                    store.selectedProviderId = selectedProviderId
-                }
-            },
-            onBack = { screen = "chat" },
-        )
+        Box(Modifier.fillMaxSize()) {
+            AiProvidersScreen(
+                lang = lang,
+                providers = providers,
+                selectedId = provider?.id,
+                onSelect = { p ->
+                    selectedProviderId = p.id
+                    store.selectedProviderId = p.id
+                    screen = "chat"
+                },
+                onEdit = { p ->
+                    editingProviderId = p.id
+                    screen = "edit"
+                },
+                onAdd = {
+                    editingProviderId = null
+                    screen = "edit"
+                },
+                onDelete = { p -> pendingProviderDelete = p },
+                onBack = { screen = "chat" },
+            )
+            if (undoProviderMsg != null && undoProvider != null) {
+                UndoToast(
+                    message = undoProviderMsg!!,
+                    lang = lang,
+                    onUndo = { undoProviderDelete() },
+                    onDismiss = { undoProvider = null; undoProviderMsg = null },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 24.dp),
+                )
+            }
+        }
+        pendingProviderDelete?.let { p ->
+            DeleteConfirmDialog(
+                lang = lang,
+                title = tr(lang, "Delete this provider?", "删除这个提供方？"),
+                message = tr(lang, "“${p.name}” and its saved API key/model list will be removed. You can undo within 10 seconds.", "“${p.name}” 及其保存的 API Key/模型列表将被删除，10 秒内可撤回。"),
+                onConfirm = {
+                    undoProvider = p
+                    undoProviderWasSelected = p.id == selectedProviderId
+                    providers.removeAll { it.id == p.id }
+                    store.saveProviders(providers)
+                    if (selectedProviderId == p.id) {
+                        selectedProviderId = providers.firstOrNull()?.id
+                        store.selectedProviderId = selectedProviderId
+                    }
+                    pendingProviderDelete = null
+                    undoProviderMsg = tr(lang, "Provider deleted", "已删除提供方")
+                },
+                onDismiss = { pendingProviderDelete = null },
+            )
+        }
         return
     }
     if (screen == "edit") {
@@ -1167,14 +1301,25 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = chatBottomPadding),
             ) {
-                items(messages) { msg ->
+                itemsIndexed(messages) { index, msg ->
+                    val isLast = index == messages.lastIndex
                     AiBubble(
                         msg = msg,
-                        showCursor = streaming && msg == messages.lastOrNull(),
+                        showCursor = streaming && isLast,
                         onOpenGraph = onOpenGraph,
                         onSpeak = { text ->
                             if (!tts.speak(text)) error = tr(lang, "Speech engine unavailable — install/update a TTS engine.", "语音引擎不可用，请安装或更新系统语音引擎。")
                         },
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(msg.display ?: msg.content))
+                            info = tr(lang, "Copied to clipboard", "已复制到剪贴板")
+                        },
+                        onEdit = if (!streaming && msg.role == "user") {
+                            { editUserMessage(index) }
+                        } else null,
+                        onRetry = if (!streaming && isLast && msg.role == "assistant") {
+                            { retryLast() }
+                        } else null,
                         lang = lang,
                     )
                 }
@@ -1214,6 +1359,19 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                     lang = lang,
                     onUndo = { undoConversationDelete() },
                     onDismiss = { undoConv = null; undoConvMsg = null },
+                )
+            }
+        }
+        if (undoProviderMsg != null && undoProvider != null) {
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                UndoToast(
+                    message = undoProviderMsg!!,
+                    lang = lang,
+                    onUndo = { undoProviderDelete() },
+                    onDismiss = { undoProvider = null; undoProviderMsg = null },
                 )
             }
         }
@@ -1664,12 +1822,16 @@ private fun AttachRow(icon: Int, label: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AiBubble(
     msg: AiMessage,
     showCursor: Boolean,
     onOpenGraph: (List<String>) -> Unit,
     onSpeak: (String) -> Unit,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
     lang: Lang,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1716,6 +1878,10 @@ private fun AiBubble(
                     .widthIn(max = 330.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(if (isUser) cs.primaryContainer else cs.surfaceVariant.copy(alpha = 0.62f))
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { if (shown.isNotBlank()) onCopy() },
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Text(
@@ -1724,11 +1890,40 @@ private fun AiBubble(
                     color = if (isUser) cs.onPrimaryContainer else cs.onSurface,
                 )
             }
-            if (!isUser && shown.isNotBlank()) {
-                TextButton(onClick = { onSpeak(shown) }) {
-                    Text(tr(lang, "Read aloud", "朗读"), style = MaterialTheme.typography.labelMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!isUser && shown.isNotBlank()) {
+                    TextButton(
+                        onClick = { onSpeak(shown) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text(tr(lang, "Read aloud", "朗读"), style = MaterialTheme.typography.labelMedium) }
+                }
+                if (shown.isNotBlank()) {
+                    TextButton(
+                        onClick = onCopy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text(tr(lang, "Copy", "复制"), style = MaterialTheme.typography.labelMedium) }
+                }
+                onEdit?.let { action ->
+                    TextButton(
+                        onClick = action,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text(tr(lang, "Edit", "编辑"), style = MaterialTheme.typography.labelMedium) }
+                }
+                onRetry?.let { action ->
+                    TextButton(
+                        onClick = action,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text(tr(lang, "Retry", "重试"), style = MaterialTheme.typography.labelMedium) }
                 }
             }
+        }
+        msg.usage?.let { label ->
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+            )
         }
         if (msg.graphs.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
@@ -2366,22 +2561,30 @@ private fun executeAiTool(
                 var added = 0
                 var skipped = 0
                 for (i in 0 until arr.length()) {
+                    val dueFromAi: Long
                     val text = when (val el = arr.opt(i)) {
                         is JSONObject -> {
                             val title = el.optString("title").ifBlank { el.optString("text") }.trim()
                             val subs = el.optJSONArray("subtasks")
                             val subLines = if (subs != null) (0 until subs.length()).map { subs.optString(it).trim() }.filter { it.isNotEmpty() } else emptyList()
+                            dueFromAi = parseEventDate(el.optString("due").trim())?.timeInMillis ?: 0L
                             if (title.isBlank()) "" else (listOf(title) + subLines.map { "  · $it" }).joinToString("\n")
                         }
-                        is String -> el.trim()
-                        else -> ""
+                        is String -> {
+                            dueFromAi = 0L
+                            el.trim()
+                        }
+                        else -> {
+                            dueFromAi = 0L
+                            ""
+                        }
                     }
                     if (text.isBlank()) continue
                     if (items.any { !it.done && it.text.equals(text, true) }) {
                         skipped++
                         continue
                     }
-                    items.add(0, TodoItem(id = nextId++, text = text))
+                    items.add(0, TodoItem(id = nextId++, text = text, dueAt = dueFromAi))
                     added++
                 }
                 if (added > 0) {
@@ -2586,13 +2789,13 @@ private fun executeAiTool(
     }
 }
 
-private fun aiToolsJson(enabled: Set<String>): JSONArray {
+internal fun aiToolsJson(enabled: Set<String>): JSONArray {
     val defs = linkedMapOf<String, JSONObject>()
     defs["create_vocabulary"] = JSONObject(
         """{"type":"function","function":{"name":"create_vocabulary","description":"Create English words in the app's vocabulary trainer. Use when the user sends a word list (text or image). Put the part of speech in pos (e.g. n., v., adj.) and the unit/deck in tag (e.g. Unit1, Unit2). Optional example is an example sentence or memory tip. Skip words that already exist in the same tag.","parameters":{"type":"object","properties":{"words":{"type":"array","items":{"type":"object","properties":{"word":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"tag":{"type":"string"},"example":{"type":"string"}},"required":["word","meaning"]}}},"required":["words"]}}}"""
     )
     defs["create_todos"] = JSONObject(
-        """{"type":"function","function":{"name":"create_todos","description":"Create to-do items in the app's to-do list. Use when the user sends a homework sheet or task list. Each item has a short title and optional subtasks; subtasks are stored as indented lines inside the item.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"subtasks":{"type":"array","items":{"type":"string"}}},"required":["title"]}}},"required":["items"]}}}"""
+        """{"type":"function","function":{"name":"create_todos","description":"Create to-do items in the app's to-do list. Use when the user sends a homework sheet or task list. Each item has a short title and optional subtasks; subtasks are stored as indented lines inside the item.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"subtasks":{"type":"array","items":{"type":"string"}},"due":{"type":"string"}},"required":["title"]}}},"required":["items"]}}}"""
     )
     defs["update_vocabulary_word"] = JSONObject(
         """{"type":"function","function":{"name":"update_vocabulary_word","description":"Update an existing vocabulary word's meaning, part of speech or example/memory tip. Find the word by word (and optional tag).","parameters":{"type":"object","properties":{"word":{"type":"string"},"tag":{"type":"string"},"meaning":{"type":"string"},"pos":{"type":"string"},"example":{"type":"string"}},"required":["word"]}}}"""
@@ -2636,6 +2839,7 @@ private fun buildTranscript(
     compatMode: Boolean,
 ): MutableList<JSONObject> {
     var trimmed = history
+    var earlierSummary = ""
     val totalChars = history.sumOf { it.content.length + (it.display ?: "").length }
     if (totalChars > 60_000 && history.size > 2) {
         val kept = mutableListOf<AiMessage>()
@@ -2647,9 +2851,14 @@ private fun buildTranscript(
             sum += len
         }
         trimmed = kept.asReversed()
+        val dropped = history.take(history.size - kept.size)
+        val topics = dropped.filter { it.role == "user" && it.content.isNotBlank() }
+            .takeLast(8)
+            .joinToString(" | ") { (it.display ?: it.content).replace('\n', ' ').take(140) }
+        earlierSummary = if (topics.isNotBlank()) "\n(Earlier conversation summary: $topics)" else ""
     }
     val list = mutableListOf<JSONObject>()
-    val systemContent = DEFAULT_SYSTEM + if (trimmed.size != history.size) "\n(Note: earlier messages were omitted because the conversation is long.)" else ""
+    val systemContent = DEFAULT_SYSTEM + if (trimmed.size != history.size) "\n(Note: earlier messages were shortened to fit the context.)$earlierSummary" else ""
     if (systemContent.isNotBlank()) {
         list.add(JSONObject().put("role", if (compatMode) "user" else "system").put("content", systemContent))
     }
@@ -2673,7 +2882,13 @@ private fun buildTranscript(
     return list
 }
 
-private fun buildAiPayload(model: String, transcript: List<JSONObject>, enabledTools: Set<String>, reasoning: String): JSONObject {
+private fun buildAiPayload(
+    model: String,
+    transcript: List<JSONObject>,
+    enabledTools: Set<String>,
+    reasoning: String,
+    includeStreamOptions: Boolean = true,
+): JSONObject {
     val arr = JSONArray()
     transcript.forEach { arr.put(it) }
     val payload = JSONObject()
@@ -2681,6 +2896,9 @@ private fun buildAiPayload(model: String, transcript: List<JSONObject>, enabledT
         .put("messages", arr)
         .put("stream", true)
         .put("temperature", 0.7)
+    if (includeStreamOptions) {
+        payload.put("stream_options", JSONObject().put("include_usage", true))
+    }
     val tools = aiToolsJson(enabledTools)
     if (tools.length() > 0) payload.put("tools", tools)
     if (reasoning == "low" || reasoning == "medium" || reasoning == "high") {
@@ -2728,6 +2946,7 @@ private suspend fun streamAiChat(
     payload: JSONObject,
     onDelta: (String) -> Unit,
     onReasoning: (String) -> Unit,
+    onUsage: (Int, Int, Int) -> Unit = { _, _, _ -> },
 ): StreamResult = withContext(Dispatchers.IO) {
     val url = URL(baseUrl.trimEnd('/') + "/chat/completions")
     val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -2738,7 +2957,7 @@ private suspend fun streamAiChat(
         setRequestProperty("Content-Type", "application/json")
         setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         setRequestProperty("Accept", "text/event-stream")
-        setRequestProperty("User-Agent", "LumenCalcAI/10.2.1")
+        setRequestProperty("User-Agent", "LumenCalcAI/10.4.0")
     }
     try {
         conn.outputStream.use { out -> out.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -2762,6 +2981,9 @@ private suspend fun streamAiChat(
                         // Fallback for endpoints that ignore stream=true.
                         val obj = runCatching { JSONObject(trimmed) }.getOrNull()
                         val message = obj?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        obj?.optJSONObject("usage")?.let { u ->
+                            onUsage(u.optInt("prompt_tokens", 0), u.optInt("completion_tokens", 0), u.optInt("total_tokens", 0))
+                        }
                         val reasoningText = reasoningFrom(message)
                         if (reasoningText.isNotEmpty()) onReasoning(reasoningText)
                         val text = message?.optString("content").orEmpty()
@@ -2787,6 +3009,9 @@ private suspend fun streamAiChat(
                 if (data == "[DONE]") break
                 val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
                 if (obj.has("error")) throw IOException(jsonError(data))
+                obj.optJSONObject("usage")?.let { u ->
+                    onUsage(u.optInt("prompt_tokens", 0), u.optInt("completion_tokens", 0), u.optInt("total_tokens", 0))
+                }
                 val choices = obj.optJSONArray("choices") ?: continue
                 val choice = choices.optJSONObject(0) ?: continue
                 val delta = choice.optJSONObject("delta")

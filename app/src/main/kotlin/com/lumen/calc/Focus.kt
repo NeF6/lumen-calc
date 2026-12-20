@@ -178,6 +178,7 @@ internal data class TodoItem(
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long = 0L,
     val focusMinutes: Int = 0,
+    val dueAt: Long = 0L,
 )
 
 internal class TodoStore(context: Context) {
@@ -196,6 +197,7 @@ internal class TodoStore(context: Context) {
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 completedAt = o.optLong("completedAt", 0L),
                 focusMinutes = o.optInt("focusMinutes", 0),
+                dueAt = o.optLong("dueAt", 0L),
             )
         }
     }.getOrDefault(emptyList())
@@ -212,6 +214,7 @@ internal class TodoStore(context: Context) {
                         .put("createdAt", item.createdAt)
                         .put("completedAt", item.completedAt)
                         .put("focusMinutes", item.focusMinutes)
+                        .put("dueAt", item.dueAt)
                 )
             }
             sp.edit().putString("items", arr.toString()).apply()
@@ -1383,7 +1386,8 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
     }
     val daySel = selectedDay
     val shown = if (daySel == null) baseShown else baseShown.filter {
-        sameDay(it.createdAt, daySel) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, daySel))
+        sameDay(it.createdAt, daySel) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, daySel)) ||
+            (it.dueAt > 0L && sameDay(it.dueAt, daySel))
     }
     val frac = if (items.isEmpty()) 0f else doneCount.toFloat() / items.size
 
@@ -1547,6 +1551,14 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (item.dueAt > 0L) {
+                                val dueText = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(item.dueAt))
+                                Text(
+                                    tr(lang, "Due $dueText", "截止 $dueText"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (!item.done && item.dueAt < System.currentTimeMillis()) cs.error else cs.onSurfaceVariant,
+                                )
+                            }
                             if (item.focusMinutes > 0) {
                                 Text(
                                     tr(lang, "Focused ${item.focusMinutes} min", "已专注 ${item.focusMinutes} 分钟"),
@@ -1617,17 +1629,32 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
 
     editing?.let { item ->
         var editText by remember(item.id) { mutableStateOf(item.text) }
+        var editDue by remember(item.id) {
+            mutableStateOf(
+                if (item.dueAt > 0L) java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(item.dueAt)) else ""
+            )
+        }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text(tr(lang, "Edit task", "编辑待办")) },
             text = {
-                OutlinedTextField(
-                    value = editText,
-                    onValueChange = { editText = it },
-                    label = { Text(tr(lang, "Task", "内容")) },
-                    shape = RoundedCornerShape(LocalStyleTokens.current.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editText,
+                        onValueChange = { editText = it },
+                        label = { Text(tr(lang, "Task", "内容")) },
+                        shape = RoundedCornerShape(LocalStyleTokens.current.field),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = editDue,
+                        onValueChange = { editDue = it },
+                        label = { Text(tr(lang, "Due date (YYYY-MM-DD, optional)", "截止日期（YYYY-MM-DD，可留空）")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(LocalStyleTokens.current.field),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -1635,7 +1662,8 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
                     if (t.isNotEmpty()) {
                         val idx = items.indexOfFirst { it.id == item.id }
                         if (idx >= 0) {
-                            items[idx] = item.copy(text = t)
+                            val due = if (editDue.isBlank()) 0L else parseEventDate(editDue.trim())?.timeInMillis ?: item.dueAt
+                            items[idx] = item.copy(text = t, dueAt = due)
                             save()
                         }
                     }
@@ -1712,7 +1740,8 @@ private fun TodoCalendar(
                             }
                             val millis = cellCal.timeInMillis
                             val count = items.count {
-                                sameDay(it.createdAt, millis) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, millis))
+                                sameDay(it.createdAt, millis) || (it.done && it.completedAt > 0L && sameDay(it.completedAt, millis)) ||
+                                    (it.dueAt > 0L && sameDay(it.dueAt, millis))
                             }
                             val today = sameDay(millis, now)
                             val cellShape = RoundedCornerShape(tokens.small)

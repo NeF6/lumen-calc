@@ -194,3 +194,12 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - Conversation history: search, long-press rename / pin / export-share / delete; approximate token counter; automatic context trimming.
 - New tools: get_vocabulary, update_vocabulary_word (example/memory tips), get_todos, get_stats, create_event, convert_unit, date_calc, create_sticky_note; create_todos supports subtasks (indented lines).
 - AI graph output now supports multiple curves with distinct colours, shown in chat and opened together in Presets → Graph.
+
+
+## v2.3.075 / AI 10.4.0
+
+- **APK size**: white-noise ambience tracks re-encoded from 126 MB MP3 to 48 kbps mono AAC (~59 MB); durations unchanged. Release APK drops from ~182 MB to ~115 MB.
+- **Automated tests**: JUnit tests for CalcEngine precedence/functions/bracket expressions/curve domain boundaries, WordSrs scheduling, and all AI tool schemas; CI now runs `testStandardDebugUnitTest` and `testAiDebugUnitTest`.
+- **AI details**: provider deletion now uses the red confirmation + 10 s undo flow; real token usage read from API `usage` (with `stream_options` fallback); automatic fallback when an endpoint rejects tool calling; one-time retry for network/timeout errors; local extractive summary of trimmed older messages; message long-press copy, Copy / Edit / Retry buttons, and token usage shown under assistant messages.
+- **To-do**: optional due date (YYYY-MM-DD) in edit dialog, shown in list, included in calendar day filtering; AI `create_todos` accepts `due`.
+- Kept unchanged for upgrade compatibility: debug signing key, R8 disabled (ML Kit OCR stability), backup rules and cleartext policy.

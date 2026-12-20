@@ -455,7 +455,7 @@ fun curveSegments(
             var lo = prevX
             var hi = x
             var bestY = prevY!!
-            repeat(14) {
+            repeat(20) {
                 val mid = (lo + hi) / 2
                 val my = evalFunction(expr, mid)
                 if (valid(my)) {
@@ -472,7 +472,7 @@ fun curveSegments(
             var hi = x
             var bestX = x
             var bestY = y!!
-            repeat(14) {
+            repeat(20) {
                 val mid = (lo + hi) / 2
                 val my = evalFunction(expr, mid)
                 if (valid(my)) {
