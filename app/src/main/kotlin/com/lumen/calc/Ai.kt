@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -973,6 +974,9 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     val hasUsableProvider = provider != null && (provider.apiKey.isNotBlank() || provider.baseUrl.contains("localhost") || provider.baseUrl.contains("127.0.0.1"))
     val canSend = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment && !streaming
     val approxTokens = messages.sumOf { it.content.length + it.reasoning.orEmpty().length + it.display.orEmpty().length } / 4
+    val showPromptTemplates = !streaming && (input.isEmpty() || messages.isEmpty())
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val chatBottomPadding = with(density) { composerHeightPx.toDp() } + 18.dp
 
     Column(
         Modifier
@@ -1124,9 +1128,11 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             RoundIconButton(R.drawable.ic_ai_new, tr(lang, "New chat", "新对话")) { if (!streaming) newConversation() }
         }
 
+        // messages + floating transparent bottom composer
+        Box(Modifier.fillMaxWidth().weight(1f)) {
         // ---- messages / empty state ----
         if (messages.isEmpty()) {
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (!hasUsableProvider) {
                     Column(
                         Modifier.padding(horizontal = 32.dp),
@@ -1153,10 +1159,10 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = chatBottomPadding),
             ) {
                 items(messages) { msg ->
                     AiBubble(
@@ -1172,6 +1178,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             }
         }
 
+        // ---- floating bottom overlay: surroundings stay transparent so chat text shows through ----
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { composerHeightPx = it.height }
+        ) {
         // ---- undo / info / attachment / error ----
         if (undoStack.isNotEmpty()) {
             Row(
@@ -1250,7 +1263,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         }
 
         // ---- quick prompt templates: each chip is an independent floating element ----
-        if (!streaming && (input.isEmpty() || messages.isEmpty())) {
+        if (showPromptTemplates) {
             val templates = listOf(
                 tr(lang, "Explain this problem: ", "解释这道题："),
                 tr(lang, "Create 5 practice questions about ", "出 5 道练习题，主题是："),
@@ -1389,6 +1402,8 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 }
             }
         }
+        }
+    }
     }
 
     if (pendingApproval != null) {
