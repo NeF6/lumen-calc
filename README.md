@@ -212,3 +212,23 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - AI: voice call mode (phone button top-right): listening → sends to AI → speaks reply → automatically listens again; uses system speech recognition + TTS.
 - AI media tools: show_image/show_video (plus Markdown image/video URLs are auto-displayed), generate_image/generate_video via current provider's OpenAI-compatible `/images/generations` and `/videos/generations` (image/video model fields in provider edit), local export_function_image (PNG) and animate_function (in-chat function animation).
 - Words: unit management (create units, unit selection in add/edit, unit filter chips); AI still writes Unit1/Unit2 tags.
+
+
+## v2.3.078 / AI 10.5.1
+
+- AI HTTP errors: 401 / 403 / 404 / 413 / 429 / 400 / 5xx now have separate messages, and the provider response body is shown (truncated) so 403 is no longer misreported as an invalid API key.
+- Vision compatibility fallbacks: a 401 stops immediately; then network retry (once), image request retried without tools, without `stream_options`, single-image fallback, then built-in OCR text fallback. If all fail, the provider error details remain visible.
+- Optional vision model in provider settings: when images are attached and a vision model is configured, it is used automatically; otherwise the current model is used.
+- Images are compressed harder (max 1280px, lower JPEG quality tiers) and attachment limits apply (max 6 images / 8 attachments per message).
+
+
+## v2.3.078 / AI 10.6.0 — AI math features
+
+- Photo solve: new "拍照解题" quick prompt launches the image picker and asks AI to transcribe, explain step by step and verify with calculate.
+- Function graph: a/b parameter sliders; Analyze button computes extrema, intersections, definite integral and derivative; tap readout shows y and y'; extrema/intersection markers are drawn. (MP4 export is not implemented; local animate_function plays inside chat.)
+- AI math error book: add_math_problem/get_math_problems tools; Math error book screen from the model menu (delete with confirm + 10 s undo); AI can create variant questions from it.
+- Solution report PDF: export current chat as PDF from the model menu; common LaTeX fractions/superscripts/commands are converted to readable Unicode math in assistant bubbles and PDF.
+- Geometry/statistics tools: geometry_calc (rectangle/triangle/circle/trapezoid/cuboid/cube/cylinder/cone/sphere) and statistics_calc (count/sum/mean/median/min/max/range/variance/stddev), plus existing unit conversion; quick prompt for word problems.
+- Oral arithmetic: quick prompt sets up a one-question-at-a-time drill using calculate; combine with the AI voice call button.
+- Scratchpad OCR: recognized text dialog now extracts an expression and has Calculate / Graph / Ask AI buttons that jump to the calculator, function graph or AI input.
+- Backup now includes the math error book.

@@ -547,3 +547,94 @@ fun parseNumberAuto(text: String): Long? {
         }
     }.getOrNull()
 }
+
+
+/** Substitute parameters a and b (as standalone identifiers) into an expression. */
+fun substituteParams(expr: String, a: Double, b: Double): String {
+    val withA = Regex("(?<![A-Za-z0-9_])a(?![A-Za-z0-9_])").replace(expr) { "(" + a + ")" }
+    return Regex("(?<![A-Za-z0-9_])b(?![A-Za-z0-9_])").replace(withA) { "(" + b + ")" }
+}
+
+fun evalFunctionParams(exprRaw: String, x: Double, a: Double, b: Double): Double? =
+    evalFunction(substituteParams(exprRaw, a, b), x)
+
+fun numericDerivative(exprRaw: String, x: Double, a: Double = 1.0, b: Double = 1.0): Double? {
+    val h = 1e-5
+    val y1 = evalFunctionParams(exprRaw, x + h, a, b) ?: return null
+    val y0 = evalFunctionParams(exprRaw, x - h, a, b) ?: return null
+    val d = (y1 - y0) / (2 * h)
+    return d.takeIf { !it.isNaN() && !it.isInfinite() }
+}
+
+fun numericIntegral(exprRaw: String, from: Double, to: Double, a: Double = 1.0, b: Double = 1.0): Double? {
+    if (to == from) return 0.0
+    val steps = 1200
+    val h = (to - from) / steps
+    var sum = 0.0
+    var prev = evalFunctionParams(exprRaw, from, a, b) ?: return null
+    for (i in 1..steps) {
+        val x = from + h * i
+        val cur = evalFunctionParams(exprRaw, x, a, b) ?: return null
+        sum += (prev + cur) / 2.0 * h
+        prev = cur
+    }
+    return sum.takeIf { !it.isNaN() && !it.isInfinite() }
+}
+
+/** Local extrema as (x, y) pairs, found by sign changes of the numeric derivative. */
+fun findExtrema(exprRaw: String, a: Double = 1.0, b: Double = 1.0, from: Double = -10.0, to: Double = 10.0): List<Pair<Double, Double>> {
+    val result = mutableListOf<Pair<Double, Double>>()
+    val steps = 600
+    val h = (to - from) / steps
+    var prevX = from
+    var prevD = numericDerivative(exprRaw, prevX, a, b)
+    for (i in 1..steps) {
+        val x = from + h * i
+        val d = numericDerivative(exprRaw, x, a, b)
+        if (prevD != null && d != null && prevD != 0.0 && d != 0.0 && (prevD > 0) != (d > 0)) {
+            var lo = prevX
+            var hi = x
+            repeat(20) {
+                val mid = (lo + hi) / 2
+                val dm = numericDerivative(exprRaw, mid, a, b)
+                if (dm == null) return@repeat
+                if ((prevD > 0) == (dm > 0)) lo = mid else hi = mid
+            }
+            val ex = (lo + hi) / 2
+            evalFunctionParams(exprRaw, ex, a, b)?.let { ey -> result.add(ex to ey) }
+        }
+        prevX = x
+        prevD = d
+    }
+    return result
+}
+
+fun findIntersections(expr1: String, expr2: String, a: Double = 1.0, b: Double = 1.0, from: Double = -10.0, to: Double = 10.0): List<Double> {
+    val result = mutableListOf<Double>()
+    fun diff(x: Double): Double? {
+        val y1 = evalFunctionParams(expr1, x, a, b) ?: return null
+        val y2 = evalFunctionParams(expr2, x, a, b) ?: return null
+        return y1 - y2
+    }
+    val steps = 600
+    val h = (to - from) / steps
+    var prevX = from
+    var prevD = diff(prevX)
+    for (i in 1..steps) {
+        val x = from + h * i
+        val d = diff(x)
+        if (prevD != null && d != null && (prevD == 0.0 || (prevD > 0) != (d > 0))) {
+            var lo = prevX
+            var hi = x
+            repeat(20) {
+                val mid = (lo + hi) / 2
+                val dm = diff(mid) ?: return@repeat
+                if ((prevD > 0) == (dm > 0)) lo = mid else hi = mid
+            }
+            result.add((lo + hi) / 2)
+        }
+        prevX = x
+        prevD = d
+    }
+    return result
+}

@@ -65,6 +65,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -666,6 +667,8 @@ private fun MainScreen(
         }
     }
     var pendingGraphExpr by remember { mutableStateOf<List<String>?>(null) }
+    var pendingCalcExpr by remember { mutableStateOf<String?>(null) }
+    var pendingAiInput by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(lang) {
         while (true) {
             timeHub.tick(lang)
@@ -707,13 +710,30 @@ private fun MainScreen(
             label = "tab",
         ) { t ->
             when (t) {
-                MainTab.CALC -> CalculatorScreen(lang, hapticsEnabled, initialScientific)
+                MainTab.CALC -> CalculatorScreen(lang, hapticsEnabled, initialScientific, pendingCalcExpr) { pendingCalcExpr = null }
                 MainTab.PRESETS -> PresetsScreen(
                     lang, piDigits, onPiDigitsChange,
                     graphRequest = pendingGraphExpr,
                     onGraphConsumed = { pendingGraphExpr = null },
                 )
-                MainTab.NOTES -> NotesScreen(lang)
+                MainTab.NOTES -> NotesScreen(
+                    lang = lang,
+                    onSendToCalculator = { expr ->
+                        pendingCalcExpr = expr
+                        tab = MainTab.CALC
+                        activityTick += 1
+                    },
+                    onSendToGraph = { expr ->
+                        pendingGraphExpr = listOf(expr)
+                        tab = MainTab.PRESETS
+                        activityTick += 1
+                    },
+                    onSendToAi = if (aiEnabled) { { expr ->
+                        pendingAiInput = expr
+                        tab = MainTab.AI
+                        activityTick += 1
+                    } } else null,
+                )
                 MainTab.WORDS -> WordsScreen(lang)
                 MainTab.FOCUS -> TimeScreen(lang, timeHub)
                 MainTab.AI -> if (aiEnabled) AiChatScreen(
@@ -723,7 +743,9 @@ private fun MainScreen(
                         tab = MainTab.PRESETS
                         activityTick += 1
                     },
-                ) else CalculatorScreen(lang, hapticsEnabled, initialScientific)
+                    initialInput = pendingAiInput,
+                    onInitialInputConsumed = { pendingAiInput = null },
+                ) else CalculatorScreen(lang, hapticsEnabled, initialScientific, pendingCalcExpr) { pendingCalcExpr = null }
                 MainTab.TODOS -> TodosScreen(
                     lang = lang,
                     onFocusTask = { title ->
@@ -785,7 +807,26 @@ private fun MainScreen(
                     Row(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f).fillMaxHeight()) { tabContent() }
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            CompositionLocalProvider(LocalDockSpace provides dockSpace) { NotesScreen(lang) }
+                            CompositionLocalProvider(LocalDockSpace provides dockSpace) {
+                                NotesScreen(
+                                    lang = lang,
+                                    onSendToCalculator = { expr ->
+                                        pendingCalcExpr = expr
+                                        tab = MainTab.CALC
+                                        activityTick += 1
+                                    },
+                                    onSendToGraph = { expr ->
+                                        pendingGraphExpr = listOf(expr)
+                                        tab = MainTab.PRESETS
+                                        activityTick += 1
+                                    },
+                                    onSendToAi = if (aiEnabled) { { expr ->
+                                        pendingAiInput = expr
+                                        tab = MainTab.AI
+                                        activityTick += 1
+                                    } } else null,
+                                )
+                            }
                         }
                     }
                 } else {
@@ -914,7 +955,13 @@ private fun keyColors(label: String, cs: ColorScheme): Pair<Color, Color> = when
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScientific: Boolean = false) {
+private fun CalculatorScreen(
+    lang: Lang,
+    hapticsEnabled: Boolean,
+    initialScientific: Boolean = false,
+    externalExpression: String? = null,
+    onExternalExpressionConsumed: () -> Unit = {},
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
@@ -942,6 +989,14 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
     var memory by rememberSaveable { mutableStateOf("") }
     var scanMessage by remember { mutableStateOf<String?>(null) }
     var captureUri by remember { mutableStateOf<Uri?>(null) }
+    LaunchedEffect(externalExpression) {
+        if (!externalExpression.isNullOrBlank()) {
+            expression = externalExpression
+            error = false
+            justEvaluated = false
+            onExternalExpressionConsumed()
+        }
+    }
 
     val preview = remember(expression, degrees) {
         if (expression.isBlank()) "" else runCatching { CalcEngine.evaluate(expression, degrees) }.getOrNull()?.let { CalcEngine.format(it) }.orEmpty()
@@ -1566,6 +1621,10 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
     var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
     var undoSeries by remember { mutableStateOf<Pair<Int, GraphSeries>?>(null) }
     var undoSeriesMsg by remember { mutableStateOf<String?>(null) }
+    var paramA by remember { mutableFloatStateOf(1f) }
+    var paramB by remember { mutableFloatStateOf(1f) }
+    var analysisText by remember { mutableStateOf("") }
+    var analysisPoints by remember { mutableStateOf<List<Pair<Double, Double>>>(emptyList()) }
     LaunchedEffect(undoSeriesMsg) {
         if (undoSeriesMsg != null) {
             delay(10_000)
@@ -1651,6 +1710,19 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
             }
         }
         Spacer(Modifier.height(4.dp))
+        val usesParams = remember(series.toList()) {
+            series.any { Regex("(?<![A-Za-z0-9_])[ab](?![A-Za-z0-9_])").containsMatchIn(it.expr) }
+        }
+        if (usesParams) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("a = %.2f".format(paramA), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.width(64.dp))
+                Slider(value = paramA, onValueChange = { paramA = it }, valueRange = -5f..5f, modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("b = %.2f".format(paramB), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.width(64.dp))
+                Slider(value = paramB, onValueChange = { paramB = it }, valueRange = -5f..5f, modifier = Modifier.weight(1f))
+            }
+        }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1659,9 +1731,33 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
             SmallChip(tr(lang, "＋ Function", "＋ 加函数")) {
                 if (series.size < 6) series.add(GraphSeries("sin(x)", series.size))
             }
-            SmallChip(tr(lang, "Reset", "复位")) { scale = 44f; offset = Offset.Zero; readout = "" }
+            SmallChip(tr(lang, "Reset", "复位")) { scale = 44f; offset = Offset.Zero; readout = ""; analysisText = ""; analysisPoints = emptyList() }
             SmallChip(tr(lang, "Zoom +", "放大")) { scale = (scale * 1.25f).coerceAtMost(400f) }
             SmallChip(tr(lang, "Zoom −", "缩小")) { scale = (scale / 1.25f).coerceAtLeast(4f) }
+            SmallChip(tr(lang, "Analyze", "分析")) {
+                val lines = mutableListOf<String>()
+                val points = mutableListOf<Pair<Double, Double>>()
+                val a = paramA.toDouble()
+                val b = paramB.toDouble()
+                series.forEachIndexed { i, item ->
+                    val ex = findExtrema(item.expr, a, b, -8.0, 8.0)
+                    if (ex.isNotEmpty()) {
+                        lines.add((if (i == 0) tr(lang, "Extrema: ", "极值：") else "") + ex.take(3).joinToString(" ") { "(%.2f, %.2f)".format(it.first, it.second) })
+                        points.addAll(ex.take(6))
+                    }
+                }
+                if (series.size >= 2) {
+                    val xs = findIntersections(series[0].expr, series[1].expr, a, b, -8.0, 8.0)
+                    if (xs.isNotEmpty()) {
+                        lines.add(tr(lang, "Intersections: ", "交点：") + xs.take(5).joinToString(" ") { "%.2f".format(it) })
+                        xs.take(5).forEach { x -> evalFunctionParams(series[0].expr, x, a, b)?.let { y -> points.add(x to y) } }
+                    }
+                }
+                numericIntegral(series[0].expr, -2.0, 2.0, a, b)?.let { lines.add("∫ y1 dx [-2,2] = ${CalcEngine.format(it)}") }
+                numericDerivative(series[0].expr, 0.0, a, b)?.let { lines.add("y1'(0) = ${CalcEngine.format(it)}") }
+                analysisText = lines.joinToString(" · ")
+                analysisPoints = points.distinctBy { "%.3f,%.3f".format(it.first, it.second) }
+            }
         }
         Spacer(Modifier.height(8.dp))
         Box(
@@ -1675,7 +1771,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
             Canvas(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(series.size) {
+                    .pointerInput(series.size, paramA, paramB) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
                             val old = scale
                             val new = (old * zoom).coerceIn(4f, 400f)
@@ -1683,13 +1779,17 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                             scale = new
                         }
                     }
-                    .pointerInput(series.toList()) {
+                    .pointerInput(series.toList(), paramA, paramB) {
                         detectTapGestures { pos ->
                             val originX = size.width / 2f + offset.x
                             val originY = size.height / 2f + offset.y
                             val wx = (pos.x - originX) / scale
                             val ys = series.mapIndexedNotNull { i, item ->
-                                evalFunction(item.expr, wx.toDouble())?.let { "y${i + 1} = ${CalcEngine.format(it)}" }
+                                val sub = substituteParams(item.expr, paramA.toDouble(), paramB.toDouble())
+                                evalFunction(sub, wx.toDouble())?.let { y ->
+                                    val d = numericDerivative(item.expr, wx.toDouble(), paramA.toDouble(), paramB.toDouble())
+                                    "y${i + 1} = ${CalcEngine.format(y)}" + (d?.let { " (y' = ${CalcEngine.format(it)})" } ?: "")
+                                }
                             }
                             readout = "x = ${CalcEngine.format(wx.toDouble())}" + if (ys.isEmpty()) "" else " · " + ys.joinToString(" · ")
                         }
@@ -1714,7 +1814,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                 series.forEach { item ->
                     val color = colors[item.colorIndex % colors.size]
                     val segments = curveSegments(
-                        item.expr,
+                        substituteParams(item.expr, paramA.toDouble(), paramB.toDouble()),
                         ((0f - originX) / scale).toDouble(),
                         ((size.width - originX) / scale).toDouble(),
                         (1f / scale).toDouble(),
@@ -1741,6 +1841,13 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                         }
                     }
                 }
+                analysisPoints.forEach { (x, y) ->
+                    val px = (originX + x * scale).toFloat()
+                    val py = (originY - y * scale).toFloat()
+                    if (px > -40f && px < size.width + 40f && py > -40f && py < size.height + 40f) {
+                        drawCircle(cs.error, 4.dp.toPx(), Offset(px, py), style = Stroke(width = 1.6.dp.toPx()))
+                    }
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1750,6 +1857,15 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
             color = cs.onSurfaceVariant,
             maxLines = 2,
         )
+        if (analysisText.isNotBlank()) {
+            Text(
+                analysisText,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.primary,
+                maxLines = 3,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
         if (undoSeries != null && undoSeriesMsg != null) {
             UndoToast(
@@ -2033,7 +2149,12 @@ private data class ScratchSnap(val pages: List<List<InkStroke>>, val pageIndex: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NotesScreen(lang: Lang) {
+private fun NotesScreen(
+    lang: Lang,
+    onSendToCalculator: (String) -> Unit = {},
+    onSendToGraph: (String) -> Unit = {},
+    onSendToAi: ((String) -> Unit)? = null,
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val style = LocalUiStyle.current
@@ -2720,12 +2841,27 @@ private fun NotesScreen(lang: Lang) {
     }
 
     ocrText?.let { text ->
+        val recognizedExpr = remember(text) {
+            runCatching { Ocr.extractExpression(text) }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        }
         AlertDialog(
             onDismissRequest = { ocrText = null },
             title = { Text(tr(lang, "Recognized text", "识别结果")) },
             text = {
                 Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     Text(if (text.isBlank()) tr(lang, "Nothing recognized", "没有识别到文字") else text, style = MaterialTheme.typography.bodyMedium)
+                    if (recognizedExpr.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(tr(lang, "Expression: ", "提取算式：") + recognizedExpr, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { onSendToCalculator(recognizedExpr); ocrText = null }) { Text(tr(lang, "Calculate", "计算")) }
+                            TextButton(onClick = { onSendToGraph(recognizedExpr); ocrText = null }) { Text(tr(lang, "Graph", "图像")) }
+                            onSendToAi?.let { send ->
+                                TextButton(onClick = { send(recognizedExpr); ocrText = null }) { Text(tr(lang, "Ask AI", "问 AI")) }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -3066,7 +3202,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.5.0" else "Lumen Calc · 2.3.077", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.6.0" else "Lumen Calc · 2.3.078", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 
@@ -3076,7 +3212,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.077 / AI 10.5.0
+            Lumen Calc 2.3.078 / AI 10.6.0
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

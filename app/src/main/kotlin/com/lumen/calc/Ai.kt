@@ -163,6 +163,7 @@ internal data class AiProvider(
     val models: List<String>,
     val model: String,
     val compatMode: Boolean = false,
+    val visionModel: String = "",
     val imageModel: String = "",
     val videoModel: String = "",
 )
@@ -253,6 +254,11 @@ private const val DEFAULT_SYSTEM =
         "- create_todos: when the user sends a homework sheet / task list, create to-do items with clear short titles.\n" +
         "- plot_function: use the app's function graph when the user asks to plot / draw a function. Use x as the variable.\n" +
         "- calculate: evaluate arithmetic expressions exactly with the app's calculator when precision matters.\n" +
+        "- geometry_calc / statistics_calc / convert_unit: use for geometry, statistics and unit word problems, then explain.\n" +
+        "- add_math_problem: save wrong math problems (question, answer, mistake, topic) when the user asks or when solving a problem they got wrong; get_math_problems reads the error book so you can make variant questions.\n" +
+        "For math problems: transcribe the problem, show numbered steps, state the final answer clearly, and verify numeric work with calculate/geometry_calc/statistics_calc. " +
+        "Use LaTeX notation for formulas when helpful (the app renders common LaTeX to readable math).\n" +
+        "For oral arithmetic drills: ask exactly one question at a time, wait for the user's answer, check with calculate, then continue.\n" +
         "After using tools, briefly summarise what you created for the user."
 
 private fun newAiId(): String = System.currentTimeMillis().toString(36) + Random.nextInt(1000).toString(36)
@@ -320,6 +326,7 @@ internal class AiStore(context: Context) {
                     models = models,
                     model = o.optString("model").ifBlank { models.firstOrNull() ?: "" },
                     compatMode = o.optBoolean("compatMode", false),
+                    visionModel = o.optString("visionModel"),
                     imageModel = o.optString("imageModel"),
                     videoModel = o.optString("videoModel"),
                 )
@@ -335,7 +342,7 @@ internal class AiStore(context: Context) {
                     JSONObject()
                         .put("id", p.id).put("name", p.name).put("baseUrl", p.baseUrl)
                         .put("apiKey", AiSecretBox.encrypt(p.apiKey)).put("model", p.model).put("compatMode", p.compatMode)
-                        .put("imageModel", p.imageModel).put("videoModel", p.videoModel)
+                        .put("visionModel", p.visionModel).put("imageModel", p.imageModel).put("videoModel", p.videoModel)
                         .put("models", JSONArray(p.models))
                 )
             }
@@ -447,6 +454,7 @@ internal val ALL_AI_TOOLS = listOf(
     "get_todos", "get_stats", "plot_function", "calculate", "create_event",
     "convert_unit", "date_calc", "create_sticky_note",
     "show_image", "show_video", "generate_image", "generate_video", "export_function_image", "animate_function",
+    "add_math_problem", "get_math_problems", "geometry_calc", "statistics_calc",
 )
 
 private fun toolLabel(lang: Lang, name: String): String = when (name) {
@@ -468,6 +476,10 @@ private fun toolLabel(lang: Lang, name: String): String = when (name) {
     "generate_video" -> tr(lang, "Generate video", "生成视频")
     "export_function_image" -> tr(lang, "Export function graph as image", "导出函数图像为图片")
     "animate_function" -> tr(lang, "Animate function graph", "函数图像动画")
+    "add_math_problem" -> tr(lang, "Save math error", "保存数学错题")
+    "get_math_problems" -> tr(lang, "Read math error book", "读取数学错题本")
+    "geometry_calc" -> tr(lang, "Geometry calculation", "几何计算")
+    "statistics_calc" -> tr(lang, "Statistics calculation", "统计计算")
     else -> name
 }
 
@@ -490,6 +502,10 @@ private fun toolDescription(lang: Lang, name: String): String = when (name) {
     "generate_video" -> tr(lang, "Let AI generate videos using the provider's /videos/generations endpoint.", "允许 AI 用当前提供方的视频生成接口生成视频。")
     "export_function_image" -> tr(lang, "Let AI render local function graphs as PNG images.", "允许 AI 把函数图像本地生成为 PNG 图片。")
     "animate_function" -> tr(lang, "Let AI animate function graphs locally in chat.", "允许 AI 在聊天中本地播放函数图像动画。")
+    "add_math_problem" -> tr(lang, "Let AI save wrong math problems to the local error book.", "允许 AI 把数学错题保存到本地错题本。")
+    "get_math_problems" -> tr(lang, "Let AI read the math error book to create variant questions.", "允许 AI 读取数学错题本并生成变式题。")
+    "geometry_calc" -> tr(lang, "Let AI compute areas, perimeters, surfaces and volumes locally.", "允许 AI 本地计算面积、周长、表面积与体积。")
+    "statistics_calc" -> tr(lang, "Let AI compute mean, median, variance and standard deviation locally.", "允许 AI 本地计算平均数、中位数、方差与标准差。")
     else -> name
 }
 
@@ -546,7 +562,12 @@ private fun conversationMarkdown(c: AiConversation): String = buildString {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) {
+internal fun AiChatScreen(
+    lang: Lang,
+    onOpenGraph: (List<String>) -> Unit = {},
+    initialInput: String? = null,
+    onInitialInputConsumed: () -> Unit = {},
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val context = LocalContext.current
@@ -575,6 +596,12 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     }
 
     var input by remember { mutableStateOf("") }
+    LaunchedEffect(initialInput) {
+        if (!initialInput.isNullOrBlank()) {
+            input = initialInput
+            onInitialInputConsumed()
+        }
+    }
     var streaming by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -746,13 +773,25 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             val results = withContext(Dispatchers.IO) {
                 uris.map { uri -> prepareAiAttachment(context, uri, preferImage) }
             }
-            results.forEach { att -> if (att != null) pendingAttachments.add(att) }
+            var skipped = 0
+            results.forEach { att ->
+                if (att != null) {
+                    val imageCount = pendingAttachments.count { it.kind == 0 }
+                    if (att.kind == 0 && imageCount >= 6) {
+                        skipped++
+                    } else if (pendingAttachments.size >= 8) {
+                        skipped++
+                    } else {
+                        pendingAttachments.add(att)
+                    }
+                }
+            }
             preparingAttachment = false
-            if (results.any { it == null }) {
+            if (results.any { it == null } || skipped > 0) {
                 error = tr(
                     lang,
-                    "Some files could not be read. Images and text-like files (txt, md, csv, json, code, docx) are supported.",
-                    "部分文件无法读取。目前支持图片和文本类文件（txt / md / csv / json / 代码 / docx）。",
+                    "Some files could not be read/added. Supported: images and text-like files (txt, md, csv, json, code, docx). Limit: 6 images / 8 attachments per message.",
+                    "部分文件无法读取或添加。支持图片和文本类文件（txt / md / csv / json / 代码 / docx）；每条消息最多 6 张图片 / 8 个附件。",
                 )
             }
         }
@@ -916,11 +955,17 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 }
             }
             try {
-                var transcript = buildTranscript(model, history, imageDataUrls, compat)
+                var activeModel = if (imageDataUrls.isNotEmpty() && p.visionModel.isNotBlank()) p.visionModel.trim() else model
+                var requestImageUrls = imageDataUrls.toList()
+                var imageRequestActive = imageDataUrls.isNotEmpty()
+                var transcript = buildTranscript(activeModel, history, requestImageUrls, compat)
                 var usedOcrFallback = false
+                var usedImageNoTools = false
+                var usedImageNoStream = false
+                var usedSingleImage = false
                 var round = 0
                 while (round < 5) {
-                    val payload = buildAiPayload(model, transcript, activeTools, reasoningValue, includeStreamOptions)
+                    val payload = buildAiPayload(activeModel, transcript, activeTools, reasoningValue, includeStreamOptions)
                     val result: StreamResult
                     try {
                         result = streamAiChat(
@@ -942,21 +987,57 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             },
                         )
                     } catch (e: Exception) {
-                        if (!usedOcrFallback && imageDataUrls.isNotEmpty() && !imageOcr.isNullOrBlank() && e is IOException) {
-                            usedOcrFallback = true
-                            val fallbackHistory = history.toMutableList()
-                            val li = fallbackHistory.indexOfLast { it.role == "user" }
-                            if (li >= 0) {
-                                val m = fallbackHistory[li]
-                                fallbackHistory[li] = m.copy(content = m.content + "\n\n[Image OCR text]\n" + imageOcr, display = m.display)
-                            }
-                            notes.add(tr(lang, "Image input rejected — retried with built-in OCR text.", "图片输入被拒绝，已改用内置 OCR 文字重试。"))
-                            transcript = buildTranscript(model, fallbackHistory, emptyList(), compat)
-                            round = 0
-                            refreshAssistant()
+                        val errMsg = e.message.orEmpty()
+                        val status = (e as? AiHttpException)?.status
+                        if (status == 401 || errMsg.contains("HTTP 401")) throw e
+                        val transient = e is SocketTimeoutException || (status ?: 0) in 500..599 ||
+                            errMsg.contains("timed out", true) || errMsg.contains("Connection reset", true) ||
+                            errMsg.contains("Failed to connect", true)
+                        if (networkRetries < 1 && transient) {
+                            networkRetries++
+                            delay(800)
                             continue
                         }
-                        val errMsg = e.message.orEmpty()
+                        if (imageRequestActive) {
+                            if (activeTools.isNotEmpty() && !usedImageNoTools) {
+                                usedImageNoTools = true
+                                activeTools = emptySet()
+                                notes.add(tr(lang, "Vision request failed — retrying images without tool calling.", "视觉请求失败，已关闭工具调用重试图片。"))
+                                refreshAssistant()
+                                continue
+                            }
+                            if (includeStreamOptions && !usedImageNoStream) {
+                                usedImageNoStream = true
+                                includeStreamOptions = false
+                                notes.add(tr(lang, "Vision request failed — retrying without stream usage options.", "视觉请求失败，已关闭流式用量选项重试图片。"))
+                                refreshAssistant()
+                                continue
+                            }
+                            if (requestImageUrls.size > 1 && !usedSingleImage) {
+                                usedSingleImage = true
+                                requestImageUrls = listOf(requestImageUrls.first())
+                                notes.add(tr(lang, "Multiple images were rejected — retrying with the first image only.", "多图请求被拒绝，已改为仅发送第一张图片重试。"))
+                                refreshAssistant()
+                                continue
+                            }
+                            if (!usedOcrFallback && !imageOcr.isNullOrBlank()) {
+                                usedOcrFallback = true
+                                imageRequestActive = false
+                                activeModel = model
+                                requestImageUrls = emptyList()
+                                val fallbackHistory = history.toMutableList()
+                                val li = fallbackHistory.indexOfLast { it.role == "user" }
+                                if (li >= 0) {
+                                    val m = fallbackHistory[li]
+                                    fallbackHistory[li] = m.copy(content = m.content + "\n\n[Image OCR text]\n" + imageOcr, display = m.display)
+                                }
+                                notes.add(tr(lang, "Image input rejected — retried with built-in OCR text.", "图片输入被拒绝，已改用内置 OCR 文字重试。"))
+                                transcript = buildTranscript(model, fallbackHistory, emptyList(), compat)
+                                round = 0
+                                refreshAssistant()
+                                continue
+                            }
+                        }
                         if (includeStreamOptions && errMsg.contains("HTTP 400") &&
                             (errMsg.contains("stream_options", true) || errMsg.contains("stream option", true) || errMsg.contains("usage", true))) {
                             includeStreamOptions = false
@@ -967,13 +1048,6 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             activeTools = emptySet()
                             notes.add(tr(lang, "This model/endpoint rejected tool calling; retried as a normal chat.", "当前模型/接口不支持工具调用，已自动切换为普通对话重试。"))
                             refreshAssistant()
-                            continue
-                        }
-                        if (networkRetries < 1 && (e is SocketTimeoutException ||
-                                errMsg.contains("HTTP 5") || errMsg.contains("timed out", true) ||
-                                errMsg.contains("Connection reset", true) || errMsg.contains("Failed to connect", true))) {
-                            networkRetries++
-                            delay(800)
                             continue
                         }
                         throw e
@@ -1118,6 +1192,25 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         persistCurrent()
     }
 
+    fun exportCurrentPdf() {
+        val title = conversations.firstOrNull { it.id == currentId }?.title?.ifBlank { null }
+            ?: tr(lang, "Lumen AI", "Lumen AI")
+        val file = exportConversationPdf(context, title, messages.toList())
+        if (file == null) {
+            error = tr(lang, "PDF export failed", "PDF 导出失败")
+            return
+        }
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, tr(lang, "Export solution report", "导出解题报告")))
+        }.onFailure { error = tr(lang, "No app available to share PDF", "没有可用的分享应用") }
+    }
+
     fun startVoiceCall() {
         if (streaming) {
             error = tr(lang, "Wait for the current reply to finish before starting a call.", "请等当前回复完成后再开始语音通话。")
@@ -1172,6 +1265,11 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 voiceCallStatus = "listening"
             }
         }
+    }
+
+    if (screen == "mathprobs") {
+        AiMathProblemsScreen(lang, onBack = { screen = "chat" })
+        return
     }
 
     if (screen == "providers") {
@@ -1410,6 +1508,20 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             screen = "tools"
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, "Math error book…", "数学错题本…"), color = cs.primary) },
+                        onClick = {
+                            showModelMenu = false
+                            screen = "mathprobs"
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, "Export chat as PDF", "导出当前对话 PDF"), color = cs.primary) },
+                        onClick = {
+                            showModelMenu = false
+                            exportCurrentPdf()
+                        },
+                    )
                     Text(
                         tr(lang, "This chat ≈ $approxTokens tokens", "当前对话约 $approxTokens tokens"),
                         style = MaterialTheme.typography.labelSmall,
@@ -1587,12 +1699,18 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
 
         // ---- quick prompt templates: each chip is an independent floating element ----
         if (showPromptTemplates) {
+            val photoSolveLabel = tr(lang, "Solve from photo", "拍照解题")
             val templates = listOf(
+                photoSolveLabel,
                 tr(lang, "Explain this problem: ", "解释这道题："),
                 tr(lang, "Create 5 practice questions about ", "出 5 道练习题，主题是："),
                 tr(lang, "Organise my wrong words: add example sentences and memory tips, then write them back to the vocabulary list.", "整理我的错词本：给错词补充例句和记忆法并写回单词本。"),
                 tr(lang, "Show my study stats and suggest what to do next.", "查看我的学习统计并给出下一步建议。"),
                 tr(lang, "Plot the function y = ", "画函数 y = "),
+                tr(lang, "Geometry / statistics word problem: use geometry_calc / statistics_calc / convert_unit for exact values, then explain.", "几何/统计应用题：先用 geometry_calc / statistics_calc / convert_unit 精确计算，再逐步讲解。"),
+                tr(lang, "Create 3 variant questions from my math error book and save new mistakes.", "根据我的数学错题本出 3 道变式题，并把新错题也存进去。"),
+                tr(lang, "Turn this solution into a step-by-step solution report (steps, answer, verification).", "把这道题整理成解题报告（步骤、答案、验算）。"),
+                tr(lang, "Oral arithmetic drill: ask me one question at a time, check answers with calculate, and keep going. I may use voice call.", "口算练习：一次只出一题，用 calculate 核对我的答案，再继续下一题。我可能会用语音通话。"),
             )
             Row(
                 Modifier
@@ -1610,7 +1728,18 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                         shadowElevation = 3.dp,
                         tonalElevation = 0.dp,
                         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-                        modifier = Modifier.clickable { input = t },
+                        modifier = Modifier.clickable {
+                            if (t == photoSolveLabel) {
+                                input = tr(
+                                    lang,
+                                    "Read this math problem from the photo, transcribe it, explain step by step, and verify numeric work with calculate.",
+                                    "请识别图片中的数学题，逐步讲解，并用 calculate 工具验算每一步。",
+                                )
+                                runCatching { imagePicker.launch("image/*") }
+                            } else {
+                                input = t
+                            }
+                        },
                     ) {
                         Text(
                             t.take(22) + if (t.length > 22) "…" else "",
@@ -2071,7 +2200,8 @@ private fun AiBubble(
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val isUser = msg.role == "user"
-    val shown = msg.display ?: msg.content
+    val rawShown = msg.display ?: msg.content
+    val shown = if (isUser) rawShown else prettyMath(rawShown)
     val reasoningText = msg.reasoning
     var reasoningOpen by remember { mutableStateOf(showCursor) }
     LaunchedEffect(showCursor) {
@@ -2349,6 +2479,110 @@ private suspend fun fetchModelIds(baseUrl: String, apiKey: String): List<String>
 }
 
 @Composable
+private fun AiMathProblemsScreen(lang: Lang, onBack: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    val context = LocalContext.current
+    val store = remember { MathStore(context) }
+    val problems = remember { mutableStateListOf<MathProblem>().apply { addAll(store.load()) } }
+    var pendingDelete by remember { mutableStateOf<MathProblem?>(null) }
+    var undoItem by remember { mutableStateOf<Pair<Int, MathProblem>?>(null) }
+    var undoMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoMsg) {
+        if (undoMsg != null) {
+            delay(10_000)
+            undoMsg = null
+            undoItem = null
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = LocalDockSpace.current + 16.dp)
+        ) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
+                Spacer(Modifier.width(4.dp))
+                Text(tr(lang, "Math error book", "数学错题本"), style = MaterialTheme.typography.headlineMedium)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                tr(lang, "AI can save wrong problems with add_math_problem and read this book with get_math_problems to make variant questions.", "可以让 AI 用 add_math_problem 保存错题，用 get_math_problems 读取并生成变式题。"),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            if (problems.isEmpty()) {
+                Text(tr(lang, "No saved math errors yet.", "还没有数学错题。"), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            }
+            problems.forEach { problem ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(tokens.card))
+                        .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    if (problem.topic.isNotBlank()) {
+                        Text(problem.topic, style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                    }
+                    Text(problem.question, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                    if (problem.answer.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(tr(lang, "Answer: ", "答案：") + problem.answer, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    if (problem.mistake.isNotBlank()) {
+                        Text(tr(lang, "Mistake: ", "错因：") + problem.mistake, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pendingDelete = problem }) {
+                            Text(tr(lang, "Delete", "删除"), color = cs.error)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+        if (undoMsg != null && undoItem != null) {
+            UndoToast(
+                message = undoMsg!!,
+                lang = lang,
+                onUndo = {
+                    undoItem?.let { (idx, item) -> problems.add(idx.coerceIn(0, problems.size), item); store.save(problems) }
+                    undoItem = null
+                    undoMsg = null
+                },
+                onDismiss = { undoItem = null; undoMsg = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 20.dp),
+            )
+        }
+    }
+    pendingDelete?.let { problem ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this math error?", "删除这道错题？"),
+            message = tr(lang, "This entry will be removed. You can undo within 10 seconds.", "这道错题将被删除，10 秒内可撤回。"),
+            onConfirm = {
+                val idx = problems.indexOf(problem)
+                if (idx >= 0) {
+                    undoItem = idx to problems.removeAt(idx)
+                    store.save(problems)
+                    undoMsg = tr(lang, "Math error deleted", "已删除错题")
+                }
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+}
+
+@Composable
 private fun AiToolsScreen(
     lang: Lang,
     store: AiStore,
@@ -2520,6 +2754,7 @@ private fun AiProviderEditScreen(
     var modelsText by remember { mutableStateOf((initial?.models ?: listOf(DEFAULT_MODEL)).joinToString("\n")) }
     var model by remember { mutableStateOf(initial?.model ?: DEFAULT_MODEL) }
     var compat by remember { mutableStateOf(initial?.compatMode ?: false) }
+    var visionModel by remember { mutableStateOf(initial?.visionModel ?: "") }
     var imageModel by remember { mutableStateOf(initial?.imageModel ?: "") }
     var videoModel by remember { mutableStateOf(initial?.videoModel ?: "") }
     val scope = rememberCoroutineScope()
@@ -2643,6 +2878,15 @@ private fun AiProviderEditScreen(
         Spacer(Modifier.height(6.dp))
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
+            value = visionModel,
+            onValueChange = { visionModel = it },
+            label = { Text(tr(lang, "Vision model (optional, used for images)", "视觉模型（可选，发送图片时自动使用）")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
             value = imageModel,
             onValueChange = { imageModel = it },
             label = { Text(tr(lang, "Image generation model (optional)", "图像生成模型（可选）")) },
@@ -2712,6 +2956,7 @@ private fun AiProviderEditScreen(
                             models = models.filter { it.isNotBlank() },
                             model = chosen,
                             compatMode = compat,
+                            visionModel = visionModel.trim(),
                             imageModel = imageModel.trim(),
                             videoModel = videoModel.trim(),
                         )
@@ -2791,16 +3036,21 @@ private suspend fun prepareAiImage(context: Context, uri: Uri, name: String, siz
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     var maxDim = max(bounds.outWidth, bounds.outHeight)
-    while (maxDim / sample > 1600) sample *= 2
+    while (maxDim / sample > 1280) sample *= 2
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
     val ocr = runCatching { ocrBitmapText(bmp) }.getOrNull()?.trim()?.ifBlank { null }
     val out = ByteArrayOutputStream()
-    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+    bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
     var bytes = out.toByteArray()
-    if (bytes.size > 4_000_000) {
+    if (bytes.size > 2_000_000) {
         out.reset()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 60, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 55, out)
+        bytes = out.toByteArray()
+    }
+    if (bytes.size > 2_500_000) {
+        out.reset()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 45, out)
         bytes = out.toByteArray()
     }
     bmp.recycle()
@@ -3217,6 +3467,49 @@ private suspend fun executeAiTool(
                     )
                 }
             }
+            "add_math_problem" -> {
+                val q = args.optString("question").trim()
+                if (q.isBlank()) {
+                    ToolOutcome(tr(lang, "Math error: empty question", "数学错题：题目为空"), JSONObject().put("ok", false).put("error", "empty question").toString())
+                } else {
+                    val store = MathStore(context)
+                    val list = store.load().toMutableList()
+                    val id = (list.maxOfOrNull { it.id } ?: 0L) + 1L
+                    list.add(0, MathProblem(id, args.optString("topic").trim(), q, args.optString("answer").trim(), args.optString("mistake").trim(), System.currentTimeMillis()))
+                    store.save(list)
+                    ToolOutcome(tr(lang, "Math problem saved to error book", "已保存到数学错题本"), JSONObject().put("ok", true).put("id", id).toString())
+                }
+            }
+            "get_math_problems" -> {
+                val list = MathStore(context).load()
+                val arr = JSONArray()
+                list.take(50).forEach { p ->
+                    arr.put(JSONObject().put("id", p.id).put("topic", p.topic).put("question", p.question).put("answer", p.answer).put("mistake", p.mistake))
+                }
+                ToolOutcome(tr(lang, "Read ${list.size} math error entries", "读取了 ${list.size} 道错题"), JSONObject().put("ok", true).put("count", list.size).put("problems", arr).toString())
+            }
+            "geometry_calc" -> {
+                val shape = args.optString("shape").trim()
+                val res = geometryResult(shape, args)
+                if (res.optBoolean("ok")) {
+                    ToolOutcome(tr(lang, "Geometry result: ${res.toString()}", "几何计算结果：${res.toString()}"), res.toString())
+                } else {
+                    ToolOutcome(tr(lang, "Geometry failed: ${res.optString("error")}", "几何计算失败：${res.optString("error")}"), res.toString())
+                }
+            }
+            "statistics_calc" -> {
+                val arr = args.optJSONArray("values")
+                val values = mutableListOf<Double>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) values.add(arr.optDouble(i, Double.NaN))
+                } else {
+                    args.optString("values").split(',', ' ', ';').forEach { part -> part.trim().toDoubleOrNull()?.let { values.add(it) } }
+                }
+                val clean = values.filter { !it.isNaN() }
+                val res = statsResult(args.optString("mode"), clean)
+                if (res.optBoolean("ok")) ToolOutcome(tr(lang, "Statistics: ${res.toString()}", "统计结果：${res.toString()}"), res.toString())
+                else ToolOutcome(tr(lang, "Statistics failed: ${res.optString("error")}", "统计计算失败：${res.optString("error")}"), res.toString())
+            }
             "plot_function" -> {
                 val raw = args.optString("expression").trim()
                 val expr = raw.removePrefix("y=").removePrefix("y =").trim()
@@ -3442,6 +3735,18 @@ internal fun aiToolsJson(enabled: Set<String>): JSONArray {
     defs["animate_function"] = JSONObject(
         """{"type":"function","function":{"name":"animate_function","description":"Animate one or more function curves locally inside the chat (no video file). Use when the user asks to animate / play a function graph.","parameters":{"type":"object","properties":{"expressions":{"type":"array","items":{"type":"string"}}},"required":["expressions"]}}}"""
     )
+    defs["add_math_problem"] = JSONObject(
+        """{"type":"function","function":{"name":"add_math_problem","description":"Save a math problem to the local math error book. Fields: question (required), topic, answer, mistake.","parameters":{"type":"object","properties":{"question":{"type":"string"},"topic":{"type":"string"},"answer":{"type":"string"},"mistake":{"type":"string"}},"required":["question"]}}}"""
+    )
+    defs["get_math_problems"] = JSONObject(
+        """{"type":"function","function":{"name":"get_math_problems","description":"Read saved math error-book entries so you can create variant questions or review plans.","parameters":{"type":"object","properties":{}}}}"""
+    )
+    defs["geometry_calc"] = JSONObject(
+        """{"type":"function","function":{"name":"geometry_calc","description":"Local geometry calculator. shape: rectangle, triangle, circle, trapezoid, cuboid/box, cube, cylinder, cone, sphere. Put measurements in values, e.g. {shape:'circle', values:{r:3}}; triangle uses base+height or a,b,c.","parameters":{"type":"object","properties":{"shape":{"type":"string"},"values":{"type":"object"}},"required":["shape","values"]}}}"""
+    )
+    defs["statistics_calc"] = JSONObject(
+        """{"type":"function","function":{"name":"statistics_calc","description":"Local statistics calculator: count, sum, mean, median, min, max, range, variance, stddev. values is an array of numbers.","parameters":{"type":"object","properties":{"values":{"type":"array","items":{"type":"number"}},"mode":{"type":"string"}},"required":["values"]}}}"""
+    )
     val out = JSONArray()
     defs.forEach { (name, obj) -> if (name in enabled) out.put(obj) }
     return out
@@ -3528,6 +3833,12 @@ private fun buildAiPayload(
 private data class ToolCallData(val id: String, val name: String, val arguments: String)
 private data class StreamResult(val content: String, val toolCalls: List<ToolCallData>)
 
+private class AiHttpException(
+    val status: Int,
+    val providerMessage: String,
+    val rawBody: String,
+) : IOException("HTTP $status: $providerMessage")
+
 private fun jsonError(body: String): String = runCatching {
     val obj = JSONObject(body)
     when (val err = obj.opt("error")) {
@@ -3584,7 +3895,7 @@ private suspend fun streamAiChat(
             val errBody = runCatching {
                 conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             }.getOrNull().orEmpty()
-            throw IOException("HTTP $code: ${jsonError(errBody)}")
+            throw AiHttpException(code, jsonError(errBody), errBody.take(1200))
         }
         val content = StringBuilder()
         val toolMap = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // id, name, args
@@ -3669,19 +3980,32 @@ private suspend fun streamAiChat(
 }
 
 private fun friendlyAiError(e: Throwable, lang: Lang): String {
+    val http = e as? AiHttpException
     val msg = e.message.orEmpty()
+    val status = http?.status ?: Regex("HTTP (\\d{3})").find(msg)?.groupValues?.get(1)?.toIntOrNull()
+    val providerMsg = http?.providerMessage?.takeIf { it.isNotBlank() } ?: msg
+    val rawDetail = http?.rawBody?.trim()?.take(320).orEmpty().takeIf {
+        it.isNotBlank() && !it.contains(providerMsg.take(60))
+    }
+    val detail = if (rawDetail != null) "\n" + tr(lang, "Provider response: ", "提供方返回：") + rawDetail else ""
     return when {
-        msg.contains("HTTP 401") || msg.contains("HTTP 403") ->
-            tr(lang, "API key rejected (HTTP 401/403). Check the key in provider settings.", "API Key 被拒绝（401/403），请在提供方设置里检查。")
-        msg.contains("HTTP 404") ->
-            tr(lang, "Endpoint not found (HTTP 404). Check Base URL and model name.", "接口未找到（404），请检查 Base URL 与模型名。")
-        msg.contains("HTTP 429") ->
-            tr(lang, "Rate limited or out of quota (HTTP 429).", "请求太频繁或额度不足（429）。")
-        msg.contains("HTTP 400") ->
-            tr(lang, "Bad request: $msg\nIf you sent an image, the model may not support vision; if tools failed, the model/endpoint may not support tool calling.", "请求参数有误：$msg\n如果发送了图片，可能是模型不支持图片输入；如果是工具调用报错，可能是该模型/接口不支持 tools。")
+        status == 401 ->
+            tr(lang, "API key invalid/expired (HTTP 401). Check the key in provider settings.", "API Key 无效或已过期（401），请在提供方设置里检查。") + detail
+        status == 403 ->
+            tr(lang, "Request forbidden (HTTP 403): $providerMsg\nThis may be model/endpoint permission, quota, region, content policy, or the model not supporting images/tool calling in this request.", "请求被拒绝（403）：$providerMsg\n可能是模型/接口权限、额度、地区、内容策略，或该模型/接口不支持本次图片/工具调用。") + detail
+        status == 404 ->
+            tr(lang, "Endpoint not found (HTTP 404). Check Base URL and model name.", "接口未找到（404），请检查 Base URL 与模型名。") + detail
+        status == 413 ->
+            tr(lang, "Request too large (HTTP 413). Try fewer or smaller images.", "请求内容过大（413），请减少图片数量或换更小的图片。") + detail
+        status == 429 ->
+            tr(lang, "Rate limited or out of quota (HTTP 429): $providerMsg", "请求太频繁或额度不足（429）：$providerMsg") + detail
+        status == 400 ->
+            tr(lang, "Bad request (HTTP 400): $providerMsg\nIf you sent images, set a vision model in provider settings or switch to a model that supports images; if tools failed, the endpoint/model may not support tool calling.", "请求参数有误（400）：$providerMsg\n如果发送了图片，请在提供方设置填写视觉模型或切换支持图片的模型；如果是工具调用报错，可能是该模型/接口不支持 tools。") + detail
+        status != null && status in 500..599 ->
+            tr(lang, "Provider server error (HTTP $status): $providerMsg", "提供方服务错误（HTTP $status）：$providerMsg") + detail
         e is SocketTimeoutException || msg.contains("timed out", true) || msg.contains("timeout", true) ->
             tr(lang, "Request timed out. Check the network and Base URL.", "请求超时，请检查网络与接口地址。")
-        msg.contains("Unable to resolve host") || msg.contains("Failed to connect") || e is IOException && msg.contains("connect", true) ->
+        msg.contains("Unable to resolve host") || msg.contains("Failed to connect") || (e is IOException && msg.contains("connect", true)) ->
             tr(lang, "Network error — check your connection and Base URL.", "网络连接失败，请检查网络与接口地址。")
         else ->
             tr(lang, "Request failed: ${msg.ifBlank { e.javaClass.simpleName }}", "请求失败：${msg.ifBlank { e.javaClass.simpleName }}")
