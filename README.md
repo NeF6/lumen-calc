@@ -203,3 +203,12 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - **AI details**: provider deletion now uses the red confirmation + 10 s undo flow; real token usage read from API `usage` (with `stream_options` fallback); automatic fallback when an endpoint rejects tool calling; one-time retry for network/timeout errors; local extractive summary of trimmed older messages; message long-press copy, Copy / Edit / Retry buttons, and token usage shown under assistant messages.
 - **To-do**: optional due date (YYYY-MM-DD) in edit dialog, shown in list, included in calendar day filtering; AI `create_todos` accepts `due`.
 - Kept unchanged for upgrade compatibility: debug signing key, R8 disabled (ML Kit OCR stability), backup rules and cleartext policy.
+
+
+## v2.3.077 / AI 10.5.0
+
+- AI: input composer now descends together with the auto-hiding bottom dock (keyboard IME stays decoupled).
+- AI: multiple photos/files per message (multi-select picker, multiple image parts, OCR fallback for all images, file text combined).
+- AI: voice call mode (phone button top-right): listening → sends to AI → speaks reply → automatically listens again; uses system speech recognition + TTS.
+- AI media tools: show_image/show_video (plus Markdown image/video URLs are auto-displayed), generate_image/generate_video via current provider's OpenAI-compatible `/images/generations` and `/videos/generations` (image/video model fields in provider edit), local export_function_image (PNG) and animate_function (in-chat function animation).
+- Words: unit management (create units, unit selection in add/edit, unit filter chips); AI still writes Unit1/Unit2 tags.

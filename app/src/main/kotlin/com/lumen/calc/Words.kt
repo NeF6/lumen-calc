@@ -158,6 +158,17 @@ class VocabStore(context: Context) {
     fun goal(): Int = sp.getInt("goal", 10).coerceIn(1, 200)
     fun setGoal(g: Int) = sp.edit().putInt("goal", g).apply()
 
+    fun units(): List<String> = runCatching {
+        val arr = JSONArray(sp.getString("units", "[]") ?: "[]")
+        (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.distinct()
+    }.getOrDefault(emptyList())
+
+    fun saveUnits(units: List<String>) {
+        val arr = JSONArray()
+        units.forEach { arr.put(it) }
+        sp.edit().putString("units", arr.toString()).apply()
+    }
+
     fun log(): Map<String, Int> = runCatching {
         val obj = JSONObject(sp.getString("log", "{}") ?: "{}")
         val m = mutableMapOf<String, Int>()
@@ -348,6 +359,29 @@ internal class TtsHolder(context: Context) {
         }.getOrDefault(false)
     }
 
+    fun setLanguage(tag: String) {
+        runCatching { engine?.setLanguage(java.util.Locale.forLanguageTag(tag)) }
+    }
+
+    fun stop() {
+        runCatching { engine?.stop() }
+    }
+
+    /** Speak and invoke onDone (on a TTS binder thread) after the utterance finishes. */
+    fun speakWithCallback(text: String, onDone: () -> Unit): Boolean {
+        val e = engine ?: return false
+        return runCatching {
+            e.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { onDone() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { onDone() }
+                override fun onError(utteranceId: String?, errorCode: Int) { onDone() }
+            })
+            e.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lumen-ai-call") == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
+    }
+
     fun shutdown() {
         runCatching {
             engine?.stop()
@@ -373,6 +407,8 @@ internal fun WordsScreen(lang: Lang) {
     val context = LocalContext.current
     val store = remember { VocabStore(context) }
     val words = remember { mutableStateListOf<VocabWord>().apply { addAll(store.load()) } }
+    val customUnits = remember { mutableStateListOf<String>().apply { addAll(store.units()) } }
+    var showUnits by remember { mutableStateOf(false) }
     var mode by remember { mutableIntStateOf(0) }
     var revealed by remember { mutableStateOf(false) }
     var deck by remember { mutableStateOf("") }
@@ -385,7 +421,7 @@ internal fun WordsScreen(lang: Lang) {
     val cs = MaterialTheme.colorScheme
     val now = System.currentTimeMillis()
 
-    val tags = words.map { it.tag }.filter { it.isNotBlank() }.distinct()
+    val tags = (customUnits + words.map { it.tag }.filter { it.isNotBlank() }).distinct()
     val filtered = when (deck) {
         "" -> words
         "__fav__" -> words.filter { it.flagged }
@@ -480,6 +516,7 @@ internal fun WordsScreen(lang: Lang) {
             tags.forEach { t ->
                 SmallChip(t, active = deck == t) { deck = t }
             }
+            SmallChip(tr(lang, "Units", "单元管理")) { showUnits = true }
             SmallChip(tr(lang, "Awards", "成就")) { showAchievements = true }
             SmallChip(tr(lang, "Word of day", "每日一词")) { showWordOfDay = true }
         }
@@ -501,6 +538,7 @@ internal fun WordsScreen(lang: Lang) {
             else -> ListPane(
                 lang = lang,
                 words = filtered,
+                unitNames = tags,
                 goal = goal,
                 onGoalChange = { goal = it; store.setGoal(it) },
                 onAdd = { w, m, tag -> addWord(w, m, tag) },
@@ -514,6 +552,46 @@ internal fun WordsScreen(lang: Lang) {
                 },
             )
         }
+    }
+
+    if (showUnits) {
+        var unitInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showUnits = false },
+            title = { Text(tr(lang, "Units", "单元管理")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = unitInput,
+                        onValueChange = { unitInput = it },
+                        label = { Text(tr(lang, "New unit (e.g. Unit1)", "新单元（如 Unit1）")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(LocalStyleTokens.current.field),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            val name = unitInput.trim()
+                            if (name.isNotEmpty() && name !in customUnits) {
+                                customUnits.add(name)
+                                store.saveUnits(customUnits)
+                                unitInput = ""
+                            }
+                        }) { Text(tr(lang, "Add unit", "新建单元")) }
+                    }
+                    Text(
+                        tr(lang, "Use the unit chips on the Words page to filter; edit a word to assign its unit.", "在单词页点单元可筛选；编辑单词可设置所属单元。"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    tags.forEach { unit ->
+                        val count = words.count { it.tag == unit }
+                        Text("$unit · $count", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showUnits = false }) { Text(tr(lang, "Close", "关闭")) } },
+        )
     }
 
     if (showAchievements) {
@@ -953,6 +1031,7 @@ private fun QuizOptions(
 private fun ListPane(
     lang: Lang,
     words: List<VocabWord>,
+    unitNames: List<String> = emptyList(),
     goal: Int,
     onGoalChange: (Int) -> Unit,
     onAdd: (String, String, String) -> Unit,
@@ -1097,11 +1176,23 @@ private fun ListPane(
                     OutlinedTextField(
                         value = newTag,
                         onValueChange = { newTag = it },
-                        label = { Text(tr(lang, "Deck", "分组")) },
+                        label = { Text(tr(lang, "Unit", "单元")) },
                         singleLine = true,
                         shape = RoundedCornerShape(tokens.field),
                         modifier = Modifier.width(104.dp),
                     )
+                }
+                if (unitNames.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(tr(lang, "Unit", "单元"), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        unitNames.forEach { unit ->
+                            SmallChip(unit, active = newTag == unit) { newTag = unit }
+                        }
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Spacer(Modifier.weight(1f))
@@ -1119,7 +1210,7 @@ private fun ListPane(
                     OutlinedTextField(
                         value = batchText,
                         onValueChange = { batchText = it },
-                        label = { Text(tr(lang, "One per line: apple 苹果 [deck]", "每行一条：apple 苹果 [分组]")) },
+                        label = { Text(tr(lang, "One per line: apple 苹果 [unit]", "每行一条：apple 苹果 [单元]")) },
                         minLines = 3,
                         shape = RoundedCornerShape(tokens.field),
                         modifier = Modifier.fillMaxWidth(),
@@ -1245,7 +1336,18 @@ private fun ListPane(
                     OutlinedTextField(ew, { ew = it }, label = { Text(tr(lang, "Word", "单词")) }, singleLine = true)
                     OutlinedTextField(em, { em = it }, label = { Text(tr(lang, "Meaning", "释义")) }, singleLine = true)
                     OutlinedTextField(ep, { ep = it }, label = { Text(tr(lang, "Part of speech", "词性")) }, singleLine = true)
-                    OutlinedTextField(et, { et = it }, label = { Text(tr(lang, "Deck", "分组")) }, singleLine = true)
+                    OutlinedTextField(et, { et = it }, label = { Text(tr(lang, "Unit", "单元")) }, singleLine = true)
+                    if (unitNames.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            unitNames.forEach { unit ->
+                                SmallChip(unit, active = et == unit) { et = unit }
+                            }
+                        }
+                    }
                     OutlinedTextField(ee, { ee = it }, label = { Text(tr(lang, "Example (optional)", "例句（可选）")) })
                 }
             },

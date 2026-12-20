@@ -3,19 +3,29 @@ package com.lumen.calc
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import android.widget.MediaController
+import android.widget.VideoView
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -83,9 +93,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -98,6 +110,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -127,6 +142,8 @@ import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.random.Random
 
+internal data class AiMedia(val url: String, val type: String)
+
 internal data class AiMessage(
     val role: String,
     val content: String,
@@ -134,6 +151,8 @@ internal data class AiMessage(
     val graphs: List<String> = emptyList(),
     val reasoning: String? = null,
     val usage: String? = null,
+    val media: List<AiMedia> = emptyList(),
+    val animated: Boolean = false,
 )
 
 internal data class AiProvider(
@@ -144,6 +163,8 @@ internal data class AiProvider(
     val models: List<String>,
     val model: String,
     val compatMode: Boolean = false,
+    val imageModel: String = "",
+    val videoModel: String = "",
 )
 
 internal data class AiConversation(
@@ -299,6 +320,8 @@ internal class AiStore(context: Context) {
                     models = models,
                     model = o.optString("model").ifBlank { models.firstOrNull() ?: "" },
                     compatMode = o.optBoolean("compatMode", false),
+                    imageModel = o.optString("imageModel"),
+                    videoModel = o.optString("videoModel"),
                 )
             }
         }.getOrDefault(emptyList())
@@ -312,6 +335,7 @@ internal class AiStore(context: Context) {
                     JSONObject()
                         .put("id", p.id).put("name", p.name).put("baseUrl", p.baseUrl)
                         .put("apiKey", AiSecretBox.encrypt(p.apiKey)).put("model", p.model).put("compatMode", p.compatMode)
+                        .put("imageModel", p.imageModel).put("videoModel", p.videoModel)
                         .put("models", JSONArray(p.models))
                 )
             }
@@ -351,6 +375,15 @@ internal class AiStore(context: Context) {
                         graphs = gl,
                         reasoning = m.optString("reasoning", "").ifBlank { null },
                         usage = m.optString("usage", "").ifBlank { null },
+                        media = runCatching {
+                            val ma = m.optJSONArray("media") ?: JSONArray()
+                            (0 until ma.length()).mapNotNull { k ->
+                                val mo = ma.optJSONObject(k) ?: return@mapNotNull null
+                                val u = mo.optString("url")
+                                if (u.isBlank()) null else AiMedia(u, mo.optString("type", "image"))
+                            }
+                        }.getOrDefault(emptyList()),
+                        animated = m.optBoolean("animated", false),
                     )
                 }.filter { it.content.isNotBlank() || it.graphs.isNotEmpty() || !it.reasoning.isNullOrBlank() }
                 AiConversation(
@@ -375,6 +408,12 @@ internal class AiStore(context: Context) {
                     if (m.graphs.isNotEmpty()) o.put("graphs", JSONArray(m.graphs))
                     if (m.reasoning != null) o.put("reasoning", m.reasoning)
                     if (m.usage != null) o.put("usage", m.usage)
+                    if (m.media.isNotEmpty()) {
+                        val ma = JSONArray()
+                        m.media.forEach { media -> ma.put(JSONObject().put("url", media.url).put("type", media.type)) }
+                        o.put("media", ma)
+                    }
+                    if (m.animated) o.put("animated", true)
                     msgs.put(o)
                 }
                 arr.put(
@@ -407,6 +446,7 @@ internal val ALL_AI_TOOLS = listOf(
     "create_vocabulary", "create_todos", "update_vocabulary_word", "get_vocabulary",
     "get_todos", "get_stats", "plot_function", "calculate", "create_event",
     "convert_unit", "date_calc", "create_sticky_note",
+    "show_image", "show_video", "generate_image", "generate_video", "export_function_image", "animate_function",
 )
 
 private fun toolLabel(lang: Lang, name: String): String = when (name) {
@@ -422,6 +462,12 @@ private fun toolLabel(lang: Lang, name: String): String = when (name) {
     "convert_unit" -> tr(lang, "Convert units", "单位换算")
     "date_calc" -> tr(lang, "Date calculation", "日期计算")
     "create_sticky_note" -> tr(lang, "Create sticky note", "创建草稿便利贴")
+    "show_image" -> tr(lang, "Show image in chat", "在对话中显示图片")
+    "show_video" -> tr(lang, "Show video in chat", "在对话中显示视频")
+    "generate_image" -> tr(lang, "Generate image", "生成图片")
+    "generate_video" -> tr(lang, "Generate video", "生成视频")
+    "export_function_image" -> tr(lang, "Export function graph as image", "导出函数图像为图片")
+    "animate_function" -> tr(lang, "Animate function graph", "函数图像动画")
     else -> name
 }
 
@@ -438,6 +484,12 @@ private fun toolDescription(lang: Lang, name: String): String = when (name) {
     "convert_unit" -> tr(lang, "Let AI convert length / area / volume / mass / temperature / data units.", "允许 AI 做单位换算。")
     "date_calc" -> tr(lang, "Let AI do date calculations (today + N days, days until a date).", "允许 AI 做日期计算。")
     "create_sticky_note" -> tr(lang, "Let AI add a sticky note to the scratchpad.", "允许 AI 在草稿纸添加便利贴。")
+    "show_image" -> tr(lang, "Let AI display an image URL/data in the chat.", "允许 AI 在对话中显示图片链接。")
+    "show_video" -> tr(lang, "Let AI display a video URL in the chat.", "允许 AI 在对话中显示视频链接。")
+    "generate_image" -> tr(lang, "Let AI generate images using the provider's /images/generations endpoint.", "允许 AI 用当前提供方的图片生成接口生成图片。")
+    "generate_video" -> tr(lang, "Let AI generate videos using the provider's /videos/generations endpoint.", "允许 AI 用当前提供方的视频生成接口生成视频。")
+    "export_function_image" -> tr(lang, "Let AI render local function graphs as PNG images.", "允许 AI 把函数图像本地生成为 PNG 图片。")
+    "animate_function" -> tr(lang, "Let AI animate function graphs locally in chat.", "允许 AI 在聊天中本地播放函数图像动画。")
     else -> name
 }
 
@@ -527,7 +579,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var currentJob by remember { mutableStateOf<Job?>(null) }
-    var pendingAttachment by remember { mutableStateOf<AiAttachment?>(null) }
+    val pendingAttachments = remember { mutableStateListOf<AiAttachment>() }
     var preparingAttachment by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -550,6 +602,11 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     var undoProvider by remember { mutableStateOf<AiProvider?>(null) }
     var undoProviderWasSelected by remember { mutableStateOf(false) }
     var undoProviderMsg by remember { mutableStateOf<String?>(null) }
+    var voiceCallActive by remember { mutableStateOf(false) }
+    var voiceCallStatus by remember { mutableStateOf("idle") }
+    var voiceHeard by remember { mutableStateOf<String?>(null) }
+    var callListenNonce by remember { mutableIntStateOf(0) }
+    var voiceCallLastText by remember { mutableStateOf("") }
     LaunchedEffect(undoConvMsg) {
         if (undoConvMsg != null) {
             delay(10_000)
@@ -608,7 +665,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         undoStack.clear()
         error = null
         info = null
-        pendingAttachment = null
+        pendingAttachments.clear()
         saveStoreConversations()
     }
 
@@ -681,44 +738,46 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         error = null
     }
 
-    fun applyAttachment(uri: Uri, preferImage: Boolean) {
+    fun applyAttachments(uris: List<Uri>, preferImage: Boolean) {
+        if (uris.isEmpty()) return
         preparingAttachment = true
         error = null
         scope.launch {
-            val att = withContext(Dispatchers.IO) { prepareAiAttachment(context, uri, preferImage) }
-            pendingAttachment = att
+            val results = withContext(Dispatchers.IO) {
+                uris.map { uri -> prepareAiAttachment(context, uri, preferImage) }
+            }
+            results.forEach { att -> if (att != null) pendingAttachments.add(att) }
             preparingAttachment = false
-            if (att == null) {
+            if (results.any { it == null }) {
                 error = tr(
                     lang,
-                    "Could not read that file. Images and text-like files (txt, md, csv, json, code, docx) are supported.",
-                    "无法读取该文件。目前支持图片和文本类文件（txt / md / csv / json / 代码 / docx）。",
+                    "Some files could not be read. Images and text-like files (txt, md, csv, json, code, docx) are supported.",
+                    "部分文件无法读取。目前支持图片和文本类文件（txt / md / csv / json / 代码 / docx）。",
                 )
             }
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) applyAttachment(uri, preferImage = true)
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        applyAttachments(uris, preferImage = true)
     }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) applyAttachment(uri, preferImage = false)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        applyAttachments(uris, preferImage = false)
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = captureUri
-        if (ok && uri != null) applyAttachment(uri, preferImage = true)
+        if (ok && uri != null) applyAttachments(listOf(uri), preferImage = true)
     }
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val heard = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
         if (heard.isNotBlank()) {
-            input = if (input.isBlank()) heard else "$input $heard"
             error = null
+            voiceHeard = heard
         }
     }
 
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
-    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    val composerDockInset = if (imeVisible) 0.dp else navBottom + 86.dp
+    val composerDockInset = if (imeVisible) 0.dp else LocalDockSpace.current
     LaunchedEffect(imeVisible) {
         if (imeVisible && messages.isNotEmpty()) {
             runCatching {
@@ -750,8 +809,8 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
 
     fun send(text: String): Boolean {
         val trimmed = text.trim()
-        val att = pendingAttachment
-        if ((trimmed.isEmpty() && att == null) || streaming || preparingAttachment) return false
+        val atts = pendingAttachments.toList()
+        if ((trimmed.isEmpty() && atts.isEmpty()) || streaming || preparingAttachment) return false
         val p = provider
         if (p == null) {
             error = tr(lang, "Add a provider first.", "请先添加提供方。")
@@ -774,24 +833,26 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         }
         val userText = when {
             trimmed.isNotEmpty() -> trimmed
-            att == null -> return false
-            att.kind == 0 -> tr(lang, "Describe this image.", "请描述这张图片。")
-            else -> tr(lang, "Summarise this file.", "请总结这个文件。")
+            atts.isEmpty() -> return false
+            atts.all { it.kind == 0 } -> tr(lang, "Describe these images.", "请描述这些图片。")
+            else -> tr(lang, "Summarise these files.", "请总结这些文件。")
         }
-        val display = when {
-            att == null -> userText
-            att.kind == 0 -> "📷 ${att.name}\n$userText"
-            else -> "📎 ${att.name}\n$userText"
+        val display = buildString {
+            atts.forEach { att ->
+                append(if (att.kind == 0) "📷 " else "📎 ").append(att.name).append('\n')
+            }
+            append(userText)
         }
-        val apiContent = when {
-            att == null -> userText
-            att.kind == 0 -> display
-            else -> "$userText\n\n[File: ${att.name}]\n${att.text.orEmpty()}"
+        val apiContent = buildString {
+            append(userText)
+            atts.filter { it.kind != 0 }.forEach { file ->
+                append("\n\n[File: ").append(file.name).append("]\n").append(file.text.orEmpty())
+            }
         }
-        val imageDataUrl = if (att != null && att.kind == 0) att.imageDataUrl else null
-        val imageOcr = if (att != null && att.kind == 0) att.ocrText else null
+        val imageDataUrls = atts.filter { it.kind == 0 }.mapNotNull { it.imageDataUrl }
+        val imageOcr = atts.filter { it.kind == 0 }.mapNotNull { it.ocrText }.joinToString("\n\n").ifBlank { null }
         input = ""
-        pendingAttachment = null
+        pendingAttachments.clear()
         error = null
         info = null
         messages.add(AiMessage("user", apiContent, display))
@@ -813,6 +874,8 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         currentJob = scope.launch {
             val notes = mutableListOf<String>()
             val graphExprs = mutableListOf<String>()
+            val mediaList = mutableListOf<AiMedia>()
+            var graphAnimated = false
             val allText = StringBuilder()
             val allReasoning = StringBuilder()
             var activeTools = enabledTools
@@ -832,6 +895,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                         if (content.isNotBlank()) append("\n").append(content)
                     }.trim()
                 }
+                val autoMedia = extractMediaFromText(content)
                 if (assistantIndex < messages.size) {
                     val usageLabel = when {
                         !hasUsage -> null
@@ -846,11 +910,13 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                         graphExprs.toList(),
                         allReasoning.toString().ifBlank { null },
                         usageLabel,
+                        (mediaList + autoMedia).distinctBy { it.url },
+                        graphAnimated,
                     )
                 }
             }
             try {
-                var transcript = buildTranscript(model, history, imageDataUrl, compat)
+                var transcript = buildTranscript(model, history, imageDataUrls, compat)
                 var usedOcrFallback = false
                 var round = 0
                 while (round < 5) {
@@ -876,7 +942,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                             },
                         )
                     } catch (e: Exception) {
-                        if (!usedOcrFallback && imageDataUrl != null && !imageOcr.isNullOrBlank() && e is IOException) {
+                        if (!usedOcrFallback && imageDataUrls.isNotEmpty() && !imageOcr.isNullOrBlank() && e is IOException) {
                             usedOcrFallback = true
                             val fallbackHistory = history.toMutableList()
                             val li = fallbackHistory.indexOfLast { it.role == "user" }
@@ -885,7 +951,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                                 fallbackHistory[li] = m.copy(content = m.content + "\n\n[Image OCR text]\n" + imageOcr, display = m.display)
                             }
                             notes.add(tr(lang, "Image input rejected — retried with built-in OCR text.", "图片输入被拒绝，已改用内置 OCR 文字重试。"))
-                            transcript = buildTranscript(model, fallbackHistory, null, compat)
+                            transcript = buildTranscript(model, fallbackHistory, emptyList(), compat)
                             round = 0
                             refreshAssistant()
                             continue
@@ -951,11 +1017,20 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                                 continue
                             }
                         }
-                        val outcome = executeAiTool(context, lang, tc.name, tc.arguments) { undo ->
+                        val outcome = executeAiTool(
+                            context, lang, tc.name, tc.arguments,
+                            baseUrl = base,
+                            apiKey = key,
+                            imageModel = p.imageModel,
+                            videoModel = p.videoModel,
+                        ) { undo ->
                             undoStack.add(undo)
                         }
                         notes.add(outcome.summary)
                         if (outcome.graph != null) graphExprs.add(outcome.graph)
+                        if (outcome.extraGraphs.isNotEmpty()) graphExprs.addAll(outcome.extraGraphs)
+                        if (outcome.media.isNotEmpty()) mediaList.addAll(outcome.media)
+                        if (outcome.animated) graphAnimated = true
                         transcript.add(JSONObject().put("role", "tool").put("tool_call_id", tc.id).put("content", outcome.json))
                         refreshAssistant()
                     }
@@ -976,6 +1051,32 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 streaming = false
                 currentJob = null
                 persistCurrent()
+                if (voiceCallActive) {
+                    if (error != null) {
+                        voiceCallStatus = "listening"
+                    } else {
+                        val reply = allText.toString().trim()
+                        if (reply.isNotBlank()) {
+                            voiceCallLastText = reply
+                            voiceCallStatus = "speaking"
+                            val spoken = tts.speakWithCallback(reply) {
+                                scope.launch {
+                                    if (voiceCallActive) {
+                                        voiceCallStatus = "listening"
+                                        callListenNonce++
+                                    }
+                                }
+                            }
+                            if (!spoken) {
+                                voiceCallStatus = "listening"
+                                callListenNonce++
+                            }
+                        } else {
+                            voiceCallStatus = "listening"
+                            callListenNonce++
+                        }
+                    }
+                }
             }
         }
         return true
@@ -1013,8 +1114,64 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         while (messages.size > index) messages.removeAt(messages.lastIndex)
         input = text
         error = null
-        pendingAttachment = null
+        pendingAttachments.clear()
         persistCurrent()
+    }
+
+    fun startVoiceCall() {
+        if (streaming) {
+            error = tr(lang, "Wait for the current reply to finish before starting a call.", "请等当前回复完成后再开始语音通话。")
+            return
+        }
+        tts.setLanguage(if (lang == Lang.ZH) "zh-CN" else "en-US")
+        voiceCallActive = true
+        voiceCallStatus = "listening"
+        voiceCallLastText = ""
+        callListenNonce++
+    }
+
+    fun stopVoiceCall() {
+        voiceCallActive = false
+        voiceCallStatus = "idle"
+        tts.stop()
+        voiceCallLastText = ""
+        error = null
+    }
+
+    LaunchedEffect(voiceHeard) {
+        val heard = voiceHeard ?: return@LaunchedEffect
+        voiceHeard = null
+        if (voiceCallActive) {
+            if (heard.isNotBlank()) {
+                voiceCallStatus = "thinking"
+                voiceCallLastText = heard
+                if (!send(heard)) {
+                    voiceCallStatus = "listening"
+                    callListenNonce++
+                }
+            } else {
+                voiceCallStatus = "listening"
+            }
+        } else {
+            input = if (input.isBlank()) heard else "$input $heard"
+        }
+    }
+
+    LaunchedEffect(callListenNonce) {
+        if (voiceCallActive && callListenNonce > 0) {
+            runCatching {
+                voiceLauncher.launch(
+                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang == Lang.ZH) "zh-CN" else "en-US")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, tr(lang, "Speak now", "请说话"))
+                    }
+                )
+            }.onFailure {
+                error = tr(lang, "Speech recognition is unavailable on this device", "此设备没有可用的语音识别服务")
+                voiceCallStatus = "listening"
+            }
+        }
     }
 
     if (screen == "providers") {
@@ -1109,7 +1266,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     }
 
     val hasUsableProvider = provider != null && (provider.apiKey.isNotBlank() || provider.baseUrl.contains("localhost") || provider.baseUrl.contains("127.0.0.1"))
-    val canSend = (input.isNotBlank() || pendingAttachment != null) && !preparingAttachment && !streaming
+    val canSend = (input.isNotBlank() || pendingAttachments.isNotEmpty()) && !preparingAttachment && !streaming
     val approxTokens = messages.sumOf { it.content.length + it.reasoning.orEmpty().length + it.display.orEmpty().length } / 4
     val showPromptTemplates = !streaming && (input.isEmpty() || messages.isEmpty())
     var composerHeightPx by remember { mutableIntStateOf(0) }
@@ -1261,7 +1418,9 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                     )
                 }
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(6.dp))
+            RoundIconButton(R.drawable.ic_ai_call, tr(lang, "Voice call", "语音通话")) { startVoiceCall() }
+            Spacer(Modifier.width(6.dp))
             RoundIconButton(R.drawable.ic_ai_new, tr(lang, "New chat", "新对话")) { if (!streaming) newConversation() }
         }
 
@@ -1378,39 +1537,41 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         info?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = cs.primary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
-        if (preparingAttachment || pendingAttachment != null) {
+        if (preparingAttachment || pendingAttachments.isNotEmpty()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (preparingAttachment) {
-                    Text(tr(lang, "Reading attachment…", "正在读取附件…"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                } else {
-                    val att = pendingAttachment
-                    if (att != null) {
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(tokens.small))
-                                .background(cs.secondaryContainer)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                (if (att.kind == 0) "📷 " else "📎 ") + att.name + " · " + formatSize(att.size),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = cs.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "×",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = cs.onSecondaryContainer,
-                                modifier = Modifier.clickable { pendingAttachment = null },
-                            )
-                        }
+                    Text(tr(lang, "Reading attachments…", "正在读取附件…"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                pendingAttachments.forEach { att ->
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(tokens.small))
+                            .background(cs.secondaryContainer)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            (if (att.kind == 0) "📷 " else "📎 ") + att.name + " · " + formatSize(att.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "×",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSecondaryContainer,
+                            modifier = Modifier.clickable { pendingAttachments.remove(att) },
+                        )
                     }
                 }
             }
@@ -1566,6 +1727,79 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         }
         }
     }
+    }
+
+    if (voiceCallActive) {
+        Dialog(
+            onDismissRequest = { stopVoiceCall() },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(cs.background)
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(tr(lang, "Voice call", "语音通话"), style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
+                    Spacer(Modifier.height(4.dp))
+                    Text(provider?.model.orEmpty(), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Spacer(Modifier.height(44.dp))
+                    Box(
+                        Modifier
+                            .size(168.dp)
+                            .clip(CircleShape)
+                            .background(if (voiceCallStatus == "speaking") cs.tertiaryContainer else cs.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ai_mic),
+                            contentDescription = tr(lang, "Voice call", "语音通话"),
+                            tint = if (voiceCallStatus == "speaking") cs.onTertiaryContainer else cs.onPrimaryContainer,
+                            modifier = Modifier.size(72.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(26.dp))
+                    Text(
+                        when (voiceCallStatus) {
+                            "thinking" -> tr(lang, "Thinking…", "正在思考…")
+                            "speaking" -> tr(lang, "Speaking…", "正在朗读…")
+                            else -> tr(lang, "Listening — speak now", "正在聆听，请说话")
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (voiceCallLastText.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            voiceCallLastText.take(220),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(34.dp))
+                    Button(
+                        onClick = {
+                            if (voiceCallStatus != "thinking") {
+                                tts.stop()
+                                voiceCallStatus = "listening"
+                                callListenNonce++
+                            }
+                        },
+                        shape = RoundedCornerShape(tokens.button),
+                    ) { Text(tr(lang, "Tap to talk", "点我说话")) }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { stopVoiceCall() }) {
+                        Text(tr(lang, "End call", "挂断"), color = cs.error)
+                    }
+                }
+            }
+        }
     }
 
     if (pendingApproval != null) {
@@ -1927,14 +2161,99 @@ private fun AiBubble(
         }
         if (msg.graphs.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            AiGraphCard(msg.graphs, lang, onOpenGraph, tokens)
+            AiGraphCard(msg.graphs, lang, onOpenGraph, tokens, animated = msg.animated)
+        }
+        msg.media.forEach { media ->
+            Spacer(Modifier.height(6.dp))
+            if (media.type == "video") AiVideoMedia(media.url, lang) else AiImageMedia(media.url, lang)
         }
     }
 }
 
 @Composable
-private fun AiGraphCard(graphs: List<String>, lang: Lang, onOpenGraph: (List<String>) -> Unit, tokens: StyleTokens) {
+private fun AiImageMedia(url: String, lang: Lang) {
     val cs = MaterialTheme.colorScheme
+    val tokens = LocalStyleTokens.current
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(url) {
+        val bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                when {
+                    url.startsWith("data:image") -> {
+                        val b64 = url.substringAfter(',', "")
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                    url.startsWith("http://") || url.startsWith("https://") ->
+                        URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+                    url.startsWith("file://") -> BitmapFactory.decodeFile(Uri.parse(url).path)
+                    else -> BitmapFactory.decodeFile(url)
+                }
+            }.getOrNull()
+        }
+        bitmap = bmp
+        failed = bmp == null
+    }
+    when {
+        bitmap != null -> Image(
+            bitmap = bitmap!!.asImageBitmap(),
+            contentDescription = tr(lang, "AI image", "AI 图片"),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.widthIn(max = 330.dp).clip(RoundedCornerShape(tokens.card)),
+        )
+        failed -> Text(tr(lang, "Could not load image", "无法加载图片"), style = MaterialTheme.typography.bodySmall, color = cs.error)
+        else -> Text(tr(lang, "Loading image…", "正在加载图片…"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun AiVideoMedia(url: String, lang: Lang) {
+    val tokens = LocalStyleTokens.current
+    val uri = remember(url) {
+        Uri.parse(if (url.startsWith("http") || url.startsWith("file") || url.startsWith("content")) url else "file://$url")
+    }
+    AndroidView(
+        factory = { ctx ->
+            VideoView(ctx).apply {
+                setMediaController(MediaController(ctx))
+                setVideoURI(uri)
+                setOnPreparedListener { mp ->
+                    mp.isLooping = false
+                    start()
+                }
+            }
+        },
+        update = { view ->
+            if (view.tag != url) {
+                view.tag = url
+                view.setVideoURI(uri)
+            }
+        },
+        modifier = Modifier
+            .widthIn(max = 330.dp)
+            .height(200.dp)
+            .clip(RoundedCornerShape(tokens.card)),
+    )
+}
+
+@Composable
+private fun AiGraphCard(
+    graphs: List<String>,
+    lang: Lang,
+    onOpenGraph: (List<String>) -> Unit,
+    tokens: StyleTokens,
+    animated: Boolean = false,
+) {
+    val cs = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "aiGraphAnim")
+    val infiniteProgress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2400)),
+        label = "aiGraphProgress",
+    )
+    val drawProgress = if (animated) infiniteProgress else 1f
     val colors = listOf(
         cs.primary, cs.secondary, cs.tertiary, cs.error,
         Color(0xFF6A1B9A), Color(0xFF00838F), Color(0xFF8D6E63), Color(0xFF2E7D32),
@@ -1980,12 +2299,14 @@ private fun AiGraphCard(graphs: List<String>, lang: Lang, onOpenGraph: (List<Str
                     ((w - cx) / sx).toDouble(),
                     (1f / sx).toDouble(),
                 )
+                val maxWorldX = -6.0 + 12.0 * drawProgress
                 segments.forEach { seg ->
-                    if (seg.size == 1) {
-                        drawCircle(color, 1.4.dp.toPx(), Offset((cx + seg[0].first * sx).toFloat(), (cy - seg[0].second * sy).toFloat()))
-                    } else if (seg.size > 1) {
+                    val visible = if (animated) seg.takeWhile { it.first <= maxWorldX } else seg
+                    if (visible.size == 1) {
+                        drawCircle(color, 1.4.dp.toPx(), Offset((cx + visible[0].first * sx).toFloat(), (cy - visible[0].second * sy).toFloat()))
+                    } else if (visible.size > 1) {
                         val path = Path()
-                        seg.forEachIndexed { i, p ->
+                        visible.forEachIndexed { i, p ->
                             val px = (cx + p.first * sx).toFloat()
                             val py = (cy - p.second * sy).toFloat()
                             if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
@@ -2199,6 +2520,8 @@ private fun AiProviderEditScreen(
     var modelsText by remember { mutableStateOf((initial?.models ?: listOf(DEFAULT_MODEL)).joinToString("\n")) }
     var model by remember { mutableStateOf(initial?.model ?: DEFAULT_MODEL) }
     var compat by remember { mutableStateOf(initial?.compatMode ?: false) }
+    var imageModel by remember { mutableStateOf(initial?.imageModel ?: "") }
+    var videoModel by remember { mutableStateOf(initial?.videoModel ?: "") }
     val scope = rememberCoroutineScope()
     var fetching by remember { mutableStateOf(false) }
     var fetchStatus by remember { mutableStateOf<String?>(null) }
@@ -2318,6 +2641,25 @@ private fun AiProviderEditScreen(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = imageModel,
+            onValueChange = { imageModel = it },
+            label = { Text(tr(lang, "Image generation model (optional)", "图像生成模型（可选）")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = videoModel,
+            onValueChange = { videoModel = it },
+            label = { Text(tr(lang, "Video generation model (optional)", "视频生成模型（可选）")) },
+            singleLine = true,
+            shape = RoundedCornerShape(tokens.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(
                 onClick = {
@@ -2370,6 +2712,8 @@ private fun AiProviderEditScreen(
                             models = models.filter { it.isNotBlank() },
                             model = chosen,
                             compatMode = compat,
+                            imageModel = imageModel.trim(),
+                            videoModel = videoModel.trim(),
                         )
                     )
                 },
@@ -2517,7 +2861,14 @@ private fun extractDocxText(context: Context, uri: Uri): String? = runCatching {
 /*  Tool calling                                                       */
 /* ------------------------------------------------------------------ */
 
-private data class ToolOutcome(val summary: String, val json: String, val graph: String? = null)
+private data class ToolOutcome(
+    val summary: String,
+    val json: String,
+    val graph: String? = null,
+    val media: List<AiMedia> = emptyList(),
+    val animated: Boolean = false,
+    val extraGraphs: List<String> = emptyList(),
+)
 
 private fun sameDayAi(a: Long, b: Long): Boolean {
     val ca = Calendar.getInstance().apply { timeInMillis = a }
@@ -2525,11 +2876,15 @@ private fun sameDayAi(a: Long, b: Long): Boolean {
     return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
 }
 
-private fun executeAiTool(
+private suspend fun executeAiTool(
     context: Context,
     lang: Lang,
     name: String,
     argsJson: String,
+    baseUrl: String = "",
+    apiKey: String = "",
+    imageModel: String = "",
+    videoModel: String = "",
     onUndo: (AiUndo) -> Unit = {},
 ): ToolOutcome {
     return runCatching {
@@ -2773,6 +3128,95 @@ private fun executeAiTool(
                     ToolOutcome(tr(lang, "Sticky note added to scratchpad: ${text.take(30)}", "已在草稿纸添加便利贴：${text.take(30)}"), JSONObject().put("ok", true).toString())
                 }
             }
+            "show_image", "show_video" -> {
+                val url = args.optString("url").trim()
+                val kind = if (name == "show_video") "video" else "image"
+                val valid = url.startsWith("http://") || url.startsWith("https://") ||
+                    (kind == "image" && url.startsWith("data:image")) || url.startsWith("file://") ||
+                    runCatching { java.io.File(url).exists() }.getOrDefault(false)
+                if (!valid) {
+                    ToolOutcome(tr(lang, "Media: invalid URL", "媒体：链接无效"), JSONObject().put("ok", false).put("error", "invalid url").toString())
+                } else {
+                    ToolOutcome(
+                        tr(lang, if (kind == "video") "Video ready" else "Image ready", if (kind == "video") "视频已显示" else "图片已显示"),
+                        JSONObject().put("ok", true).put("url", url).toString(),
+                        media = listOf(AiMedia(url, kind)),
+                    )
+                }
+            }
+            "generate_image" -> {
+                val prompt = args.optString("prompt").trim()
+                if (prompt.isBlank()) {
+                    ToolOutcome(tr(lang, "Image generation: empty prompt", "图片生成：提示词为空"), JSONObject().put("ok", false).put("error", "empty prompt").toString())
+                } else if (imageModel.isBlank()) {
+                    ToolOutcome(tr(lang, "Set an image model in provider settings first.", "请先在提供方设置里填写图像生成模型。"), JSONObject().put("ok", false).put("error", "image model not configured").toString())
+                } else {
+                    val (url, problem) = generateMediaViaApi(context, baseUrl, apiKey, imageModel, prompt, "image")
+                    if (url != null) {
+                        ToolOutcome(
+                            tr(lang, "Image generated", "已生成图片"),
+                            JSONObject().put("ok", true).put("url", url).toString(),
+                            media = listOf(AiMedia(url, "image")),
+                        )
+                    } else {
+                        ToolOutcome(tr(lang, "Image generation failed: ${problem ?: "unknown error"}", "图片生成失败：${problem ?: "未知错误"}"), JSONObject().put("ok", false).put("error", problem ?: "failed").toString())
+                    }
+                }
+            }
+            "generate_video" -> {
+                val prompt = args.optString("prompt").trim()
+                if (prompt.isBlank()) {
+                    ToolOutcome(tr(lang, "Video generation: empty prompt", "视频生成：提示词为空"), JSONObject().put("ok", false).put("error", "empty prompt").toString())
+                } else if (videoModel.isBlank()) {
+                    ToolOutcome(tr(lang, "Set a video model in provider settings first.", "请先在提供方设置里填写视频生成模型。"), JSONObject().put("ok", false).put("error", "video model not configured").toString())
+                } else {
+                    val (url, problem) = generateMediaViaApi(context, baseUrl, apiKey, videoModel, prompt, "video")
+                    if (url != null) {
+                        ToolOutcome(
+                            tr(lang, "Video generated", "已生成视频"),
+                            JSONObject().put("ok", true).put("url", url).toString(),
+                            media = listOf(AiMedia(url, "video")),
+                        )
+                    } else {
+                        ToolOutcome(tr(lang, "Video generation failed: ${problem ?: "unknown error"}", "视频生成失败：${problem ?: "未知错误"}"), JSONObject().put("ok", false).put("error", problem ?: "failed").toString())
+                    }
+                }
+            }
+            "export_function_image" -> {
+                val arr = args.optJSONArray("expressions")
+                val exprs = if (arr != null) (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() } else emptyList()
+                val effective = exprs.ifEmpty { listOf(args.optString("expression").trim()).filter { it.isNotBlank() } }
+                if (effective.isEmpty()) {
+                    ToolOutcome(tr(lang, "No function to render", "没有可渲染的函数"), JSONObject().put("ok", false).put("error", "no expressions").toString())
+                } else {
+                    val path = renderFunctionImage(context, effective, args.optString("title").trim())
+                    if (path != null) {
+                        ToolOutcome(
+                            tr(lang, "Function image saved", "函数图像已生成"),
+                            JSONObject().put("ok", true).put("path", path).toString(),
+                            media = listOf(AiMedia(path, "image")),
+                        )
+                    } else {
+                        ToolOutcome(tr(lang, "Function image failed", "函数图像生成失败"), JSONObject().put("ok", false).put("error", "render failed").toString())
+                    }
+                }
+            }
+            "animate_function" -> {
+                val arr = args.optJSONArray("expressions")
+                val exprs = if (arr != null) (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() } else emptyList()
+                val first = exprs.firstOrNull()
+                if (first == null) {
+                    ToolOutcome(tr(lang, "No function to animate", "没有可动画的函数"), JSONObject().put("ok", false).put("error", "no expressions").toString())
+                } else {
+                    ToolOutcome(
+                        tr(lang, "Graph animation ready", "函数图像动画已就绪"),
+                        JSONObject().put("ok", true).put("expressions", JSONArray(exprs)).toString(),
+                        graph = first,
+                        animated = true,
+                        extraGraphs = exprs.drop(1),
+                    )
+                }
+            }
             "plot_function" -> {
                 val raw = args.optString("expression").trim()
                 val expr = raw.removePrefix("y=").removePrefix("y =").trim()
@@ -2808,6 +3252,138 @@ private fun executeAiTool(
             JSONObject().put("ok", false).put("error", e.message ?: "tool failed").toString(),
         )
     }
+}
+
+private fun extractMediaFromText(text: String): List<AiMedia> {
+    val out = mutableListOf<AiMedia>()
+    val imageRegex = Regex("!\\[[^\\]]*\\]\\((https?://[^)\\s]+)\\)")
+    imageRegex.findAll(text).forEach { out.add(AiMedia(it.groupValues[1], "image")) }
+    val videoRegex = Regex(
+        "\\[(?:video|视频)\\]\\((https?://[^)\\s]+)\\)|(https?://[^\\s)]+\\.(?:mp4|webm|mov)(?:\\?[^\\s)]*)?)",
+        RegexOption.IGNORE_CASE,
+    )
+    videoRegex.findAll(text).forEach { m ->
+        val url = m.groupValues.drop(1).firstOrNull { it.isNotBlank() }
+        if (url != null) out.add(AiMedia(url, "video"))
+    }
+    return out.distinctBy { it.url }
+}
+
+private suspend fun generateMediaViaApi(
+    context: Context,
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    prompt: String,
+    kind: String,
+): Pair<String?, String?> = withContext(Dispatchers.IO) {
+    runCatching {
+        val endpoint = baseUrl.trim().trimEnd('/') + (if (kind == "video") "/videos/generations" else "/images/generations")
+        val url = URL(endpoint)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 180_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "LumenCalcAI/10.5.0")
+        }
+        try {
+            val payload = JSONObject().put("model", model).put("prompt", prompt)
+            if (kind == "image") {
+                payload.put("n", 1)
+                payload.put("size", "1024x1024")
+            }
+            conn.outputStream.use { out -> out.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = runCatching {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull().orEmpty()
+            if (code !in 200..299) return@runCatching null to "HTTP $code: ${jsonError(body)}"
+            val obj = JSONObject(body)
+            var mediaUrl = obj.optString("url").ifBlank { obj.optString("video_url") }
+            val first = obj.optJSONArray("data")?.optJSONObject(0)
+            if (mediaUrl.isBlank()) mediaUrl = first?.optString("url").orEmpty()
+            val b64 = first?.optString("b64_json").orEmpty().ifBlank { obj.optString("b64_json") }
+            if (mediaUrl.isBlank() && b64.isNotBlank()) {
+                val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                if (bytes != null) {
+                    val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+                    val ext = if (kind == "video") "mp4" else "png"
+                    val file = java.io.File(dir, "ai_${kind}_${System.currentTimeMillis()}.$ext")
+                    file.writeBytes(bytes)
+                    mediaUrl = file.absolutePath
+                }
+            }
+            if (mediaUrl.isBlank()) {
+                val task = obj.optString("id").ifBlank { obj.optString("task_id") }
+                val status = obj.optString("status")
+                val err = if (task.isNotBlank() || status.isNotBlank()) {
+                    "provider returned task ${task.ifBlank { status }}; asynchronous generation is not supported yet"
+                } else "no media URL in response"
+                null to err
+            } else mediaUrl to null
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }.getOrElse { e -> null to (e.message ?: "network error") }
+}
+
+private fun renderFunctionImage(context: Context, expressions: List<String>, title: String?): String? {
+    return runCatching {
+        val w = 960
+        val h = 640
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bitmap)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val cx = w / 2f
+        val cy = h / 2f
+        val xRange = 8.0
+        val yRange = 6.0
+        val sx = (w / 2f / xRange).toFloat()
+        val sy = (h / 2f / yRange).toFloat()
+        val grid = AndroidPaint().apply { color = 0xFFE6E6E6.toInt(); strokeWidth = 1f; style = AndroidPaint.Style.STROKE }
+        val axis = AndroidPaint().apply { color = 0xFF888888.toInt(); strokeWidth = 2f; style = AndroidPaint.Style.STROKE }
+        for (gx in -8..8) canvas.drawLine(cx + gx * sx, 0f, cx + gx * sx, h.toFloat(), grid)
+        for (gy in -6..6) canvas.drawLine(0f, cy + gy * sy, w.toFloat(), cy + gy * sy, grid)
+        canvas.drawLine(0f, cy, w.toFloat(), cy, axis)
+        canvas.drawLine(cx, 0f, cx, h.toFloat(), axis)
+        val palette = intArrayOf(
+            0xFF1565C0.toInt(), 0xFFC62828.toInt(), 0xFF2E7D32.toInt(),
+            0xFF6A1B9A.toInt(), 0xFFEF6C00.toInt(), 0xFF00838F.toInt(),
+        )
+        expressions.forEachIndexed { colorIndex, expr ->
+            val paint = AndroidPaint().apply {
+                color = palette[colorIndex % palette.size]
+                isAntiAlias = true
+                style = AndroidPaint.Style.STROKE
+                strokeWidth = 4f
+                strokeCap = AndroidPaint.Cap.ROUND
+                strokeJoin = AndroidPaint.Join.ROUND
+            }
+            val segments = curveSegments(expr, -xRange, xRange, (1f / sx).toDouble())
+            segments.forEach { seg ->
+                if (seg.size == 1) {
+                    val p = seg[0]
+                    canvas.drawCircle((cx + p.first * sx).toFloat(), (cy - p.second * sy).toFloat(), 3f, paint)
+                } else if (seg.size > 1) {
+                    val path = AndroidPath()
+                    seg.forEachIndexed { i, p ->
+                        val px = (cx + p.first * sx).toFloat()
+                        val py = (cy - p.second * sy).toFloat()
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    canvas.drawPath(path, paint)
+                }
+            }
+        }
+        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+        val file = java.io.File(dir, "ai_function_${System.currentTimeMillis()}.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        file.absolutePath
+    }.getOrNull()
 }
 
 internal fun aiToolsJson(enabled: Set<String>): JSONArray {
@@ -2848,6 +3424,24 @@ internal fun aiToolsJson(enabled: Set<String>): JSONArray {
     defs["create_sticky_note"] = JSONObject(
         """{"type":"function","function":{"name":"create_sticky_note","description":"Add a sticky note with the given text to the scratchpad.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}}"""
     )
+    defs["show_image"] = JSONObject(
+        """{"type":"function","function":{"name":"show_image","description":"Display an image in the chat. Use for image URLs, image links or data:image URLs the user asked to see.","parameters":{"type":"object","properties":{"url":{"type":"string"},"caption":{"type":"string"}},"required":["url"]}}}"""
+    )
+    defs["show_video"] = JSONObject(
+        """{"type":"function","function":{"name":"show_video","description":"Display and play a video in the chat from an http(s) URL.","parameters":{"type":"object","properties":{"url":{"type":"string"},"caption":{"type":"string"}},"required":["url"]}}}"""
+    )
+    defs["generate_image"] = JSONObject(
+        """{"type":"function","function":{"name":"generate_image","description":"Generate an image using the current provider's OpenAI-compatible /images/generations endpoint. Use when the user asks for a picture/photo/illustration/diagram image. Requires an image model configured in provider settings.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"caption":{"type":"string"}},"required":["prompt"]}}}"""
+    )
+    defs["generate_video"] = JSONObject(
+        """{"type":"function","function":{"name":"generate_video","description":"Generate a video using the current provider's OpenAI-compatible /videos/generations endpoint. Requires a video model configured in provider settings; if the endpoint is asynchronous or unsupported it will return an error.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"caption":{"type":"string"}},"required":["prompt"]}}}"""
+    )
+    defs["export_function_image"] = JSONObject(
+        """{"type":"function","function":{"name":"export_function_image","description":"Render function curves locally into a PNG image and show it in the chat. expressions is a list like ['abs(x)^(2/3)+sqrt(1-x^2)', 'abs(x)^(2/3)-sqrt(1-x^2)'].","parameters":{"type":"object","properties":{"expressions":{"type":"array","items":{"type":"string"}},"title":{"type":"string"}},"required":["expressions"]}}}"""
+    )
+    defs["animate_function"] = JSONObject(
+        """{"type":"function","function":{"name":"animate_function","description":"Animate one or more function curves locally inside the chat (no video file). Use when the user asks to animate / play a function graph.","parameters":{"type":"object","properties":{"expressions":{"type":"array","items":{"type":"string"}}},"required":["expressions"]}}}"""
+    )
     val out = JSONArray()
     defs.forEach { (name, obj) -> if (name in enabled) out.put(obj) }
     return out
@@ -2856,7 +3450,7 @@ internal fun aiToolsJson(enabled: Set<String>): JSONArray {
 private fun buildTranscript(
     model: String,
     history: List<AiMessage>,
-    imageDataUrl: String?,
+    imageDataUrls: List<String>,
     compatMode: Boolean,
 ): MutableList<JSONObject> {
     var trimmed = history
@@ -2885,15 +3479,18 @@ private fun buildTranscript(
     }
     val lastIndex = trimmed.indexOfLast { it.role == "user" }
     trimmed.forEachIndexed { index, m ->
-        val withImage = imageDataUrl != null && index == lastIndex
+        val withImage = imageDataUrls.isNotEmpty() && index == lastIndex
         if (m.content.isBlank() && !withImage) return@forEachIndexed
         val content: Any = if (withImage) {
-            JSONArray()
+            val parts = JSONArray()
                 .put(JSONObject().put("type", "text").put("text", m.display ?: m.content))
-                .put(
+            imageDataUrls.forEach { url ->
+                parts.put(
                     JSONObject().put("type", "image_url")
-                        .put("image_url", JSONObject().put("url", imageDataUrl))
+                        .put("image_url", JSONObject().put("url", url))
                 )
+            }
+            parts
         } else {
             m.content
         }
