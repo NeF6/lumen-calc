@@ -2042,7 +2042,14 @@ private fun AiToolsScreen(
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
     val _v = toolVersion
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = LocalDockSpace.current + 16.dp)
+    ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
@@ -2117,7 +2124,14 @@ private fun AiProvidersScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = LocalDockSpace.current + 16.dp)
+    ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
@@ -2189,7 +2203,14 @@ private fun AiProviderEditScreen(
     var fetching by remember { mutableStateOf(false) }
     var fetchStatus by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = LocalDockSpace.current + 16.dp)
+    ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onCancel) { Text("←", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface) }
