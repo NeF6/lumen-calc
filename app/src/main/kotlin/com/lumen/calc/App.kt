@@ -3000,7 +3000,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.3" else "Lumen Calc · 2.3.070", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.4" else "Lumen Calc · 2.3.070", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -3010,7 +3010,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.070 / AI 10.3.3
+            Lumen Calc 2.3.070 / AI 10.3.4
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
