@@ -10,8 +10,8 @@ android {
     applicationId = "com.lumen.calc"
     minSdk = 24
     targetSdk = 36
-    versionCode = 16
-    versionName = "2.3.071"
+    versionCode = 17
+    versionName = "2.3.072"
   }
 
   buildTypes {
@@ -32,8 +32,8 @@ android {
     create("ai") {
       dimension = "edition"
       applicationIdSuffix = ".ai"
-      versionCode = 10305
-      versionName = "10.3.5"
+      versionCode = 10306
+      versionName = "10.3.6"
     }
   }
   compileOptions {

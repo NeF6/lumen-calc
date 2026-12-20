@@ -1249,7 +1249,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             )
         }
 
-        // ---- quick prompt templates (independent container, separate from input bar) ----
+        // ---- quick prompt templates: each chip is an independent floating element ----
         if (!streaming && (input.isEmpty() || messages.isEmpty())) {
             val templates = listOf(
                 tr(lang, "Explain this problem: ", "解释这道题："),
@@ -1258,35 +1258,34 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 tr(lang, "Show my study stats and suggest what to do next.", "查看我的学习统计并给出下一步建议。"),
                 tr(lang, "Plot the function y = ", "画函数 y = "),
             )
-            Surface(
-                modifier = Modifier
+            Row(
+                Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 3.dp),
-                shape = RoundedCornerShape(tokens.card),
-                color = cs.surfaceVariant.copy(alpha = 0.34f),
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text(
-                        tr(lang, "Quick prompts", "快捷指令"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                templates.forEach { t ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = cs.surface,
+                        contentColor = cs.onSurface,
+                        shadowElevation = 3.dp,
+                        tonalElevation = 0.dp,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
+                        modifier = Modifier.clickable { input = t },
                     ) {
-                        templates.forEach { t ->
-                            SmallChip(t.take(22) + if (t.length > 22) "…" else "") { input = t }
-                        }
+                        Text(
+                            t.take(22) + if (t.length > 22) "…" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(3.dp))
         }
 
         // ---- bottom pill input ----
