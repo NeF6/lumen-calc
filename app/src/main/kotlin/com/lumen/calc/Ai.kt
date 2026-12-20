@@ -18,6 +18,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,6 +98,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -530,6 +533,17 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     var toolVersion by remember { mutableIntStateOf(0) }
     var pendingApproval by remember { mutableStateOf<PendingApproval?>(null) }
     val undoStack = remember { mutableStateListOf<AiUndo>() }
+    var pendingConversationDelete by remember { mutableStateOf<AiConversation?>(null) }
+    var undoConv by remember { mutableStateOf<AiConversation?>(null) }
+    var undoConvWasCurrent by remember { mutableStateOf(false) }
+    var undoConvMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoConvMsg) {
+        if (undoConvMsg != null) {
+            delay(10_000)
+            undoConvMsg = null
+            undoConv = null
+        }
+    }
 
     fun saveStoreConversations() {
         if (privacyMode) {
@@ -595,6 +609,22 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
         saveStoreConversations()
     }
 
+    fun undoConversationDelete() {
+        val c = undoConv ?: return
+        if (conversations.none { it.id == c.id }) {
+            conversations.add(0, c)
+            if (undoConvWasCurrent) {
+                currentId = c.id
+                messages.clear()
+                messages.addAll(c.messages)
+                store.currentConversationId = if (privacyMode) null else c.id
+            }
+            saveStoreConversations()
+        }
+        undoConv = null
+        undoConvMsg = null
+    }
+
     fun updateProvider(updated: AiProvider) {
         val idx = providers.indexOfFirst { it.id == updated.id }
         if (idx >= 0) providers[idx] = updated else providers.add(updated)
@@ -655,12 +685,24 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     LaunchedEffect(imeVisible) {
         if (imeVisible && messages.isNotEmpty()) {
-            runCatching { listState.scrollToItem(messages.lastIndex) }
+            runCatching {
+                listState.scrollToItem(messages.lastIndex)
+                listState.scrollBy(100_000f)
+            }
         }
     }
     LaunchedEffect(messages.size, currentId) {
         if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+            runCatching {
+                listState.animateScrollToItem(messages.lastIndex)
+                listState.animateScrollBy(100_000f)
+            }
+        }
+    }
+    val lastMessageSig = messages.lastOrNull()?.let { it.content.length + (it.display?.length ?: 0) + it.graphs.size * 997 } ?: 0
+    LaunchedEffect(lastMessageSig) {
+        if (messages.isNotEmpty() && !listState.isScrollInProgress) {
+            runCatching { listState.scrollBy(100_000f) }
         }
     }
     DisposableEffect(Unit) {
@@ -1114,7 +1156,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 6.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
             ) {
                 items(messages) { msg ->
                     AiBubble(
@@ -1143,6 +1185,19 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { undoLast() }) { Text(tr(lang, "Undo", "撤销")) }
+            }
+        }
+        if (undoConvMsg != null && undoConv != null) {
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                UndoToast(
+                    message = undoConvMsg!!,
+                    lang = lang,
+                    onUndo = { undoConversationDelete() },
+                    onDismiss = { undoConv = null; undoConvMsg = null },
+                )
             }
         }
         info?.let {
@@ -1194,7 +1249,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
             )
         }
 
-        // ---- quick prompt templates ----
+        // ---- quick prompt templates (independent container, separate from input bar) ----
         if (!streaming && (input.isEmpty() || messages.isEmpty())) {
             val templates = listOf(
                 tr(lang, "Explain this problem: ", "解释这道题："),
@@ -1203,14 +1258,35 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 tr(lang, "Show my study stats and suggest what to do next.", "查看我的学习统计并给出下一步建议。"),
                 tr(lang, "Plot the function y = ", "画函数 y = "),
             )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 3.dp),
+                shape = RoundedCornerShape(tokens.card),
+                color = cs.surfaceVariant.copy(alpha = 0.34f),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                templates.forEach { t ->
-                    SmallChip(t.take(22) + if (t.length > 22) "…" else "") { input = t }
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(
+                        tr(lang, "Quick prompts", "快捷指令"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        templates.forEach { t ->
+                            SmallChip(t.take(22) + if (t.length > 22) "…" else "") { input = t }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(3.dp))
         }
 
         // ---- bottom pill input ----
@@ -1449,10 +1525,9 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                                     )
                                 }
                                 if (active) Text("✓", color = cs.primary, modifier = Modifier.padding(horizontal = 6.dp))
-                                TextButton(onClick = {
-                                    deleteConversation(c.id)
-                                    if (conversations.none { it.id == c.id }) showHistory = false
-                                }) { Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant) }
+                                TextButton(onClick = { pendingConversationDelete = c }) {
+                                    Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
+                                }
                             }
                         }
                     }
@@ -1460,6 +1535,22 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    pendingConversationDelete?.let { c ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this conversation?", "删除这个对话？"),
+            message = tr(lang, "“${c.title}” and its messages will be removed. You can undo within 10 seconds.", "“${c.title}” 及其消息将被删除，10 秒内可撤回。"),
+            onConfirm = {
+                undoConv = c
+                undoConvWasCurrent = c.id == currentId
+                undoConvMsg = tr(lang, "Conversation deleted", "已删除对话")
+                deleteConversation(c.id)
+                pendingConversationDelete = null
+            },
+            onDismiss = { pendingConversationDelete = null },
+        )
     }
 
     conversationMenuTarget?.let { target ->
@@ -1503,7 +1594,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                         conversationMenuTarget = null
                     }) { Text(tr(lang, "Export / share", "导出 / 分享")) }
                     TextButton(onClick = {
-                        deleteConversation(target.id)
+                        pendingConversationDelete = target
                         conversationMenuTarget = null
                     }) { Text(tr(lang, "Delete", "删除"), color = cs.error) }
                 }

@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
@@ -69,12 +71,16 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -678,10 +684,12 @@ private fun MainScreen(
         }
     }
 
-    val navBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val dockInset by animateDpAsState(
-        targetValue = if (dockVisible) 86.dp else 0.dp,
-        animationSpec = tween(320),
+        targetValue = if (dockVisible && !imeVisible) 86.dp else 0.dp,
+        animationSpec = tween(if (imeVisible) 120 else 320),
         label = "dockInset",
     )
 
@@ -751,7 +759,7 @@ private fun MainScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(bottom = navBottom + 8.dp + dockInset)
+                .padding(bottom = if (tab == MainTab.AI && imeVisible) 0.dp else navBottom + 8.dp + dockInset)
                 .statusBarsPadding()
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -806,9 +814,9 @@ private fun MainScreen(
         }
 
         AnimatedVisibility(
-            visible = dockVisible,
+            visible = dockVisible && !imeVisible,
             enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(200)),
-            exit = slideOutVertically(animationSpec = tween(300)) { it } + fadeOut(tween(180)),
+            exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(tween(160)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -830,59 +838,121 @@ private fun MainScreen(
     }
 }
 
+private class DockNotchShape(
+    private val cornerRadiusDp: Float,
+    private val notchCenterXDp: Float?,
+    private val notchRadiusDp: Float,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val corner = with(density) { cornerRadiusDp.dp.toPx() }
+        val rounded = RoundRect(0f, 0f, size.width, size.height, CornerRadius(corner, corner))
+        val nx = notchCenterXDp
+        if (nx == null || notchRadiusDp <= 0f) return Outline.Rounded(rounded)
+        val roundPath = Path().apply { addRoundRect(rounded) }
+        val cx = with(density) { nx.dp.toPx() }
+        val r = with(density) { notchRadiusDp.dp.toPx() }
+        val cy = size.height / 2f
+        val notch = Path().apply { addOval(Rect(cx - r, cy - r, cx + r, cy + r)) }
+        val cut = Path.combine(PathOperation.Difference, roundPath, notch)
+        return Outline.Generic(cut)
+    }
+}
+
 @Composable
 private fun FloatingDock(tab: MainTab, lang: Lang, showAi: Boolean, modifier: Modifier = Modifier, onSelect: (MainTab) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val style = LocalUiStyle.current
     val tokens = LocalStyleTokens.current
-    val shape = RoundedCornerShape(tokens.dock)
-    Surface(
-        modifier = modifier,
-        shape = shape,
-        color = cs.surface,
-        contentColor = cs.onSurface,
-        shadowElevation = 10.dp,
-        tonalElevation = 0.dp,
-        border = if (style == UiStyle.SHARP) BorderStroke(1.dp, cs.outlineVariant) else null,
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val items = buildList {
+        add(Triple(MainTab.CALC, R.drawable.ic_calc, tr(lang, "Calculate", "计算")))
+        add(Triple(MainTab.PRESETS, R.drawable.ic_presets, tr(lang, "Presets", "预设")))
+        add(Triple(MainTab.NOTES, R.drawable.ic_note, tr(lang, "Notes", "笔记")))
+        add(Triple(MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词")))
+        add(Triple(MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Clock", "时钟")))
+        add(Triple(MainTab.TODOS, R.drawable.ic_tasks, tr(lang, "To-do", "待办")))
+        if (showAi) add(Triple(MainTab.AI, R.drawable.ic_ai, tr(lang, "AI", "AI")))
+        add(Triple(MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置")))
+    }
+    val itemCount = items.size
+    val rowPad = 5.dp
+    val spacing = 2.dp
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val itemWidth = (maxWidth - rowPad * 2 - spacing * (itemCount - 1)) / itemCount
+        val selectedIndex = items.indexOfFirst { it.first == tab }
+        val centerXDp = if (selectedIndex >= 0) rowPad + itemWidth / 2 + (itemWidth + spacing) * selectedIndex else null
+        val selectedDiameter = (itemWidth - 4.dp).coerceAtLeast(26.dp).coerceAtMost(46.dp)
+        val notchRadius = selectedDiameter / 2 + 3.dp
+        val dockShape = remember(centerXDp, notchRadius, tokens.dock) {
+            DockNotchShape(tokens.dock.value, centerXDp?.value, notchRadius.value)
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = dockShape,
+            color = cs.surface,
+            contentColor = cs.onSurface,
+            shadowElevation = 10.dp,
+            tonalElevation = 0.dp,
+            border = if (style == UiStyle.SHARP) BorderStroke(1.dp, cs.outlineVariant) else null,
         ) {
-            DockItem(tab == MainTab.CALC, R.drawable.ic_calc, tr(lang, "Calculate", "计算"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.CALC) }
-            DockItem(tab == MainTab.PRESETS, R.drawable.ic_presets, tr(lang, "Presets", "预设"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.PRESETS) }
-            DockItem(tab == MainTab.NOTES, R.drawable.ic_note, tr(lang, "Notes", "笔记"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.NOTES) }
-            DockItem(tab == MainTab.WORDS, R.drawable.ic_word, tr(lang, "Words", "单词"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.WORDS) }
-            DockItem(tab == MainTab.FOCUS, R.drawable.ic_timer, tr(lang, "Clock", "时钟"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.FOCUS) }
-            DockItem(tab == MainTab.TODOS, R.drawable.ic_tasks, tr(lang, "To-do", "待办"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.TODOS) }
-            if (showAi) {
-                DockItem(tab == MainTab.AI, R.drawable.ic_ai, tr(lang, "AI", "AI"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.AI) }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = rowPad, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEach { (itemTab, icon, label) ->
+                    DockItem(
+                        selected = itemTab == tab,
+                        icon = icon,
+                        label = label,
+                        selectedDiameter = selectedDiameter,
+                        modifier = Modifier.weight(1f),
+                    ) { onSelect(itemTab) }
+                }
             }
-            DockItem(tab == MainTab.SETTINGS, R.drawable.ic_settings, tr(lang, "Settings", "设置"), style == UiStyle.ROUNDED, Modifier.weight(1f)) { onSelect(MainTab.SETTINGS) }
         }
     }
 }
 
 @Composable
-private fun DockItem(selected: Boolean, icon: Int, label: String, rounded: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun DockItem(
+    selected: Boolean,
+    icon: Int,
+    label: String,
+    selectedDiameter: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    val tokens = LocalStyleTokens.current
-    val shape = if (rounded) CircleShape else RoundedCornerShape(tokens.dockButton)
     Box(
         modifier = modifier
             .height(46.dp)
-            .clip(shape)
-            .background(if (selected) cs.primary else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = label,
-            tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-            modifier = Modifier.size(21.dp),
-        )
+        if (selected) {
+            Box(
+                Modifier
+                    .size(selectedDiameter)
+                    .shadow(3.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(cs.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(icon),
+                    contentDescription = label,
+                    tint = cs.onPrimary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+        } else {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = label,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(21.dp),
+            )
+        }
     }
 }
 
@@ -3000,7 +3070,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.4" else "Lumen Calc · 2.3.070", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.5" else "Lumen Calc · 2.3.071", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -3010,7 +3080,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.070 / AI 10.3.4
+            Lumen Calc 2.3.071 / AI 10.3.5
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

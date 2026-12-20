@@ -1,8 +1,10 @@
 package com.lumen.calc
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,10 +43,26 @@ internal fun DeleteConfirmDialog(
         onDismissRequest = onDismiss,
         containerColor = cs.surface,
         shape = RoundedCornerShape(tokens.large),
+        icon = {
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(cs.errorContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("!", style = MaterialTheme.typography.headlineMedium, color = cs.onErrorContainer)
+            }
+        },
         title = { Text(title, color = cs.error) },
-        text = { Text(message, color = cs.error, style = MaterialTheme.typography.bodyMedium) },
+        text = { Text(message, color = cs.error.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(tr(lang, "Delete", "删除"), color = cs.error) }
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(tokens.button),
+                colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            ) { Text(tr(lang, "Delete", "删除")) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(tr(lang, "Cancel", "取消")) }
@@ -64,29 +84,46 @@ internal fun UndoToast(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(tokens.card),
-        color = cs.inverseSurface,
-        contentColor = cs.inverseOnSurface,
-        shadowElevation = 8.dp,
+        color = cs.surface,
+        contentColor = cs.onSurface,
+        shadowElevation = 10.dp,
         tonalElevation = 0.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.75f)),
     ) {
         Row(
-            Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(cs.primary)
+            )
+            Spacer(Modifier.width(10.dp))
             Text(
                 message,
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.inverseOnSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(6.dp))
-            TextButton(onClick = onUndo) {
-                Text(tr(lang, "Undo", "撤回"), color = cs.inversePrimary, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.width(4.dp))
+            TextButton(
+                onClick = onUndo,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(tr(lang, "Undo", "撤回"), color = cs.primary, style = MaterialTheme.typography.titleSmall)
             }
-            TextButton(onClick = onDismiss) {
-                Text("×", color = cs.inverseOnSurface)
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("×", style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
             }
         }
     }
