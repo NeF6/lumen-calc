@@ -628,7 +628,7 @@ private fun CardsPane(
     }
     val hasCloze = current.word.contains("{{")
     val sayText = if (hasCloze) clozeBack(current.word) else current.word
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().padding(bottom = LocalDockSpace.current)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text(tr(lang, "${due.size} due", "待复习 ${due.size}"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
             Text(
@@ -773,7 +773,7 @@ private fun QuizPane(lang: Lang, words: List<VocabWord>, onResult: (Int, Boolean
         spellResult = null
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().padding(bottom = LocalDockSpace.current)) {
         SegmentedToggle(
             options = listOf(tr(lang, "Choice", "选择"), tr(lang, "Spell", "拼写"), tr(lang, "Listen", "听音")),
             selected = quizMode,
@@ -1037,7 +1037,7 @@ private fun ListPane(
     LazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(bottom = LocalDockSpace.current + 16.dp),
     ) {
         item(key = "goal") {
             Row(

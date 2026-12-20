@@ -101,6 +101,9 @@ import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
+internal val LocalDockSpace = compositionLocalOf { 0.dp }
+
+
 enum class Lang { EN, ZH }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 private enum class Stage { LANGUAGE, TERMS, GUIDE, MAIN }
@@ -692,8 +695,10 @@ private fun MainScreen(
         animationSpec = tween(if (imeVisible) 120 else 320),
         label = "dockInset",
     )
+    val dockSpace = if (imeVisible) 0.dp else navBottom + 8.dp + dockInset
 
     val tabContent: @Composable () -> Unit = {
+        CompositionLocalProvider(LocalDockSpace provides dockSpace) {
         AnimatedContent(
             targetState = tab,
             transitionSpec = {
@@ -753,13 +758,13 @@ private fun MainScreen(
                 )
             }
         }
+        }
     }
 
     Box(Modifier.fillMaxSize().background(cs.background)) {
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(bottom = if (tab == MainTab.AI && imeVisible) 0.dp else navBottom + 8.dp + dockInset)
                 .statusBarsPadding()
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -779,7 +784,9 @@ private fun MainScreen(
                 if (wide) {
                     Row(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f).fillMaxHeight()) { tabContent() }
-                        Box(Modifier.weight(1f).fillMaxHeight()) { NotesScreen(lang) }
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            CompositionLocalProvider(LocalDockSpace provides dockSpace) { NotesScreen(lang) }
+                        }
                     }
                 } else {
                     tabContent()
@@ -1035,6 +1042,7 @@ private fun CalculatorScreen(lang: Lang, hapticsEnabled: Boolean, initialScienti
             .fillMaxSize()
             .padding(horizontal = 20.dp)
             .padding(top = 8.dp)
+            .padding(bottom = LocalDockSpace.current)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             SegmentedToggle(
@@ -1341,6 +1349,7 @@ private fun PresetsScreen(
         Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
+            .padding(bottom = if (mode == 0) 0.dp else LocalDockSpace.current)
     ) {
         Spacer(Modifier.height(16.dp))
         Text(tr(lang, "Presets", "公式预设"), style = MaterialTheme.typography.headlineLarge)
@@ -1370,7 +1379,7 @@ private fun PresetsScreen(
         if (mode == 0) {
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                contentPadding = PaddingValues(bottom = LocalDockSpace.current + 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
@@ -2168,6 +2177,7 @@ private fun NotesScreen(lang: Lang) {
         Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
+            .padding(bottom = LocalDockSpace.current)
     ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3008,8 +3018,8 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.7" else "Lumen Calc · 2.3.072", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        Spacer(Modifier.height(24.dp))
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.8" else "Lumen Calc · 2.3.073", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 
     if (showFonts) {
@@ -3018,7 +3028,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.072 / AI 10.3.7
+            Lumen Calc 2.3.073 / AI 10.3.8
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):

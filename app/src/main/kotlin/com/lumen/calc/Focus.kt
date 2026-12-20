@@ -782,7 +782,7 @@ internal fun TimeScreen(lang: Lang, state: TimeHubState) {
             5 -> StatsPanel(lang)
             else -> PomodoroPanel(lang, state)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 }
 
@@ -1567,7 +1567,7 @@ internal fun TodosScreen(lang: Lang, onFocusTask: (String) -> Unit = {}) {
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
         if (undoItems != null && undoMsg != null) {
             UndoToast(

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -684,6 +685,8 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
     }
 
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val composerDockInset = if (imeVisible) 0.dp else navBottom + 86.dp
     LaunchedEffect(imeVisible) {
         if (imeVisible && messages.isNotEmpty()) {
             runCatching {
@@ -1184,6 +1187,7 @@ internal fun AiChatScreen(lang: Lang, onOpenGraph: (List<String>) -> Unit = {}) 
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onSizeChanged { composerHeightPx = it.height }
+                .padding(bottom = composerDockInset)
         ) {
         // ---- undo / info / attachment / error ----
         if (undoStack.isNotEmpty()) {
