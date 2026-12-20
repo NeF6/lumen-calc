@@ -1563,11 +1563,22 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
     var offset by remember { mutableStateOf(Offset.Zero) }
     var readout by remember { mutableStateOf("") }
     var paletteForIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
+    var undoSeries by remember { mutableStateOf<Pair<Int, GraphSeries>?>(null) }
+    var undoSeriesMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(undoSeriesMsg) {
+        if (undoSeriesMsg != null) {
+            delay(10_000)
+            undoSeriesMsg = null
+            undoSeries = null
+        }
+    }
     val colors = listOf(
         cs.primary, cs.secondary, cs.tertiary, cs.error,
         Color(0xFF6A1B9A), Color(0xFF00838F), Color(0xFF8D6E63), Color(0xFF2E7D32),
     )
-    Column(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
         series.forEachIndexed { index, item ->
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -1633,7 +1644,7 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
                     modifier = Modifier.weight(1f),
                 )
                 if (series.size > 1) {
-                    TextButton(onClick = { series.removeAt(index) }) {
+                    TextButton(onClick = { pendingDeleteIndex = index }) {
                         Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
                     }
                 }
@@ -1739,6 +1750,43 @@ private fun GraphPane(lang: Lang, modifier: Modifier = Modifier, request: List<S
             color = cs.onSurfaceVariant,
             maxLines = 2,
         )
+    }
+        if (undoSeries != null && undoSeriesMsg != null) {
+            UndoToast(
+                message = undoSeriesMsg!!,
+                lang = lang,
+                onUndo = {
+                    undoSeries?.let { (idx, item) -> series.add(idx.coerceIn(0, series.size), item) }
+                    undoSeries = null
+                    undoSeriesMsg = null
+                },
+                onDismiss = { undoSeries = null; undoSeriesMsg = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            )
+        }
+    }
+
+    pendingDeleteIndex?.let { idx ->
+        val item = series.getOrNull(idx)
+        if (item != null) {
+            DeleteConfirmDialog(
+                lang = lang,
+                title = tr(lang, "Delete this function?", "删除这个函数？"),
+                message = tr(lang, "“y = ${item.expr}” will be removed from the graph. You can undo within 10 seconds.", "“y = ${item.expr}” 将从函数图像中删除，10 秒内可撤回。"),
+                onConfirm = {
+                    if (idx in series.indices) {
+                        val removed = series[idx]
+                        undoSeries = idx to removed
+                        series.removeAt(idx)
+                        undoSeriesMsg = tr(lang, "Function removed", "已删除函数")
+                    }
+                    pendingDeleteIndex = null
+                },
+                onDismiss = { pendingDeleteIndex = null },
+            )
+        } else {
+            pendingDeleteIndex = null
+        }
     }
 }
 
@@ -3018,7 +3066,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.8" else "Lumen Calc · 2.3.073", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.3.9" else "Lumen Calc · 2.3.074", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 
@@ -3028,7 +3076,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.073 / AI 10.3.8
+            Lumen Calc 2.3.074 / AI 10.3.9
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
