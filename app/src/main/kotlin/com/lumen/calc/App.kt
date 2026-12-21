@@ -301,9 +301,9 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false, ini
 
 @Composable
 private fun Modifier.sharpOutline(shape: Shape): Modifier {
-    val style = LocalUiStyle.current
+    val outlined = LocalKeyOutlines.current
     val cs = MaterialTheme.colorScheme
-    return if (style == UiStyle.SHARP) this.border(BorderStroke(1.dp, cs.outlineVariant), shape) else this
+    return if (outlined) this.border(BorderStroke(1.dp, cs.outlineVariant), shape) else this
 }
 
 private class HistoryStore(context: Context) {
@@ -2847,18 +2847,68 @@ private fun NotesScreen(
         }
         AlertDialog(
             onDismissRequest = { ocrText = null },
-            title = { Text(tr(lang, "Recognized text", "识别结果")) },
+            containerColor = cs.surface,
+            shape = RoundedCornerShape(tokens.large),
+            title = {
+                Text(
+                    tr(lang, "Recognized text", "识别结果"),
+                    color = cs.onSurface,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            },
             text = {
-                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    Text(if (text.isBlank()) tr(lang, "Nothing recognized", "没有识别到文字") else text, style = MaterialTheme.typography.bodyMedium)
+                Column(
+                    Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (text.isBlank()) tr(lang, "Nothing recognized", "没有识别到文字") else text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
                     if (recognizedExpr.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(tr(lang, "Expression: ", "提取算式：") + recognizedExpr, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = { onSendToCalculator(recognizedExpr); ocrText = null }) { Text(tr(lang, "Calculate", "计算")) }
-                            TextButton(onClick = { onSendToGraph(recognizedExpr); ocrText = null }) { Text(tr(lang, "Graph", "图像")) }
-                            onSendToAi?.let { send ->
-                                TextButton(onClick = { send(recognizedExpr); ocrText = null }) { Text(tr(lang, "Ask AI", "问 AI")) }
+                        val exprShape = RoundedCornerShape(tokens.card)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(exprShape)
+                                .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                                .border(1.dp, cs.outlineVariant.copy(alpha = 0.6f), exprShape)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                tr(lang, "Extracted expression", "提取算式"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                recognizedExpr,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.primary,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SmallChip(tr(lang, "Calculate", "计算")) {
+                                    onSendToCalculator(recognizedExpr)
+                                    ocrText = null
+                                }
+                                SmallChip(tr(lang, "Graph", "图像")) {
+                                    onSendToGraph(recognizedExpr)
+                                    ocrText = null
+                                }
+                                onSendToAi?.let { send ->
+                                    SmallChip(tr(lang, "Ask AI", "问 AI")) {
+                                        send(recognizedExpr)
+                                        ocrText = null
+                                    }
+                                }
                             }
                         }
                     }
@@ -2868,10 +2918,14 @@ private fun NotesScreen(
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(text))
                     ocrText = null
-                }) { Text(tr(lang, "Copy", "复制")) }
+                }) {
+                    Text(tr(lang, "Copy", "复制"), color = cs.primary)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { ocrText = null }) { Text(tr(lang, "Close", "关闭")) }
+                TextButton(onClick = { ocrText = null }) {
+                    Text(tr(lang, "Close", "关闭"))
+                }
             },
         )
     }
@@ -3202,7 +3256,7 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.6.0" else "Lumen Calc · 2.3.078", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.6.1" else "Lumen Calc · 2.3.079", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 
@@ -3212,7 +3266,7 @@ private fun SettingsScreen(
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.078 / AI 10.6.0
+            Lumen Calc 2.3.079 / AI 10.6.1
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
