@@ -232,3 +232,10 @@ AI 对话通过标准 `/chat/completions` 接口实现，不依赖特定厂商�
 - Oral arithmetic: quick prompt sets up a one-question-at-a-time drill using calculate; combine with the AI voice call button.
 - Scratchpad OCR: recognized text dialog now extracts an expression and has Calculate / Graph / Ask AI buttons that jump to the calculator, function graph or AI input.
 - Backup now includes the math error book.
+
+
+## v2.3.080 / AI 10.6.2 — custom fonts
+
+- Settings → Typeface: "Import font" lets users pick a `.ttf` / `.otf` file (up to 40 MB). The file is validated and copied into app-private storage; the font appears in the list with an "Imported" tag and is selected immediately.
+- Imported fonts can be deleted from the same sheet (× button) with the standard red confirmation + 10-second undo; deleting the currently selected font falls back to System.
+- Imported fonts are stored locally only (not in the JSON backup).

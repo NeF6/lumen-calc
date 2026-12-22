@@ -67,6 +67,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -99,7 +100,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 internal val LocalDockSpace = compositionLocalOf { 0.dp }
@@ -179,6 +183,9 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false, ini
     val prefs = remember { Prefs(context) }
     var lang by remember { mutableStateOf(prefs.lang) }
     var fontId by remember { mutableStateOf(prefs.fontId) }
+    val userFontStore = remember { UserFontStore(context) }
+    val userFonts = remember { mutableStateListOf<FontChoice>().apply { addAll(userFontStore.load()) } }
+    val allFonts = FONT_CHOICES + userFonts
     var fontWeight by remember(fontId) { mutableStateOf(prefs.fontWeightFor(fontId)) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var uiStyle by remember { mutableStateOf(prefs.uiStyle) }
@@ -196,7 +203,7 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false, ini
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val fontChoice = FONT_CHOICES.firstOrNull { it.id == fontId } ?: FONT_CHOICES.first()
+    val fontChoice = allFonts.firstOrNull { it.id == fontId } ?: FONT_CHOICES.first()
     val weightOptions = fontChoice.weightOptions
     val currentWeight = fontChoice.effectiveWeight(fontWeight)
     val family = fontFamilyOf(fontChoice, currentWeight)
@@ -262,6 +269,17 @@ fun LumenApp(initialTab: String? = null, initialScientific: Boolean = false, ini
                         Stage.MAIN -> MainScreen(
                             lang = lang,
                             currentFont = fontChoice,
+                            fontChoices = allFonts,
+                            onFontAdded = { choice ->
+                                if (userFonts.none { it.id == choice.id }) userFonts.add(choice)
+                            },
+                            onFontRemoved = { choice ->
+                                userFonts.removeAll { it.id == choice.id }
+                                if (fontId == choice.id) {
+                                    fontId = "system"
+                                    prefs.fontId = "system"
+                                }
+                            },
                             themeMode = themeMode,
                             onLangChange = { lang = it; prefs.lang = it },
                             onFontChange = { fontId = it; prefs.fontId = it },
@@ -616,6 +634,9 @@ private fun GuideScreen(lang: Lang, onStart: () -> Unit) {
 private fun MainScreen(
     lang: Lang,
     currentFont: FontChoice,
+    fontChoices: List<FontChoice>,
+    onFontAdded: (FontChoice) -> Unit,
+    onFontRemoved: (FontChoice) -> Unit,
     themeMode: ThemeMode,
     onLangChange: (Lang) -> Unit,
     onFontChange: (String) -> Unit,
@@ -757,6 +778,9 @@ private fun MainScreen(
                 MainTab.SETTINGS -> SettingsScreen(
                     lang = lang,
                     currentFont = currentFont,
+                    fontChoices = fontChoices,
+                    onFontAdded = onFontAdded,
+                    onFontRemoved = onFontRemoved,
                     themeMode = themeMode,
                     palette = palette,
                     onLangChange = onLangChange,
@@ -2967,6 +2991,9 @@ private fun BackupActionCard(title: String, subtitle: String, button: String, on
 private fun SettingsScreen(
     lang: Lang,
     currentFont: FontChoice,
+    fontChoices: List<FontChoice>,
+    onFontAdded: (FontChoice) -> Unit,
+    onFontRemoved: (FontChoice) -> Unit,
     themeMode: ThemeMode,
     palette: AppPalette,
     onLangChange: (Lang) -> Unit,
@@ -3256,17 +3283,26 @@ private fun SettingsScreen(
             Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.6.1" else "Lumen Calc · 2.3.079", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (context.packageName.endsWith(".ai")) "Lumen Calc AI · 10.6.2" else "Lumen Calc · 2.3.080", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(LocalDockSpace.current + 24.dp))
     }
 
     if (showFonts) {
-        FontPickerSheet(lang, currentFont, fontWeight, onSelect = { onFontChange(it); showFonts = false }, onDismiss = { showFonts = false })
+        FontPickerSheet(
+            lang = lang,
+            current = currentFont,
+            weight = fontWeight,
+            fonts = fontChoices,
+            onSelect = { onFontChange(it); showFonts = false },
+            onFontAdded = onFontAdded,
+            onFontRemoved = onFontRemoved,
+            onDismiss = { showFonts = false },
+        )
     }
 
     if (showLicenses) {
         val licenseText = """
-            Lumen Calc 2.3.079 / AI 10.6.1
+            Lumen Calc 2.3.080 / AI 10.6.2
             Built with Jetpack Compose and Kotlin (Apache License 2.0).
 
             Bundled typefaces (used under their original open-source licenses):
@@ -3316,10 +3352,62 @@ private fun onSurfaceVariantColor(cs: ColorScheme): Color = cs.onSurfaceVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
+private fun FontPickerSheet(
+    lang: Lang,
+    current: FontChoice,
+    weight: Int,
+    fonts: List<FontChoice>,
+    onSelect: (String) -> Unit,
+    onFontAdded: (FontChoice) -> Unit,
+    onFontRemoved: (FontChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val tokens = LocalStyleTokens.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember(context) { UserFontStore(context) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<FontChoice?>(null) }
+    var undoChoice by remember { mutableStateOf<FontChoice?>(null) }
+    var undoTrash by remember { mutableStateOf<File?>(null) }
+    var undoMsg by remember { mutableStateOf<String?>(null) }
+
+    fun importFont(uri: Uri) {
+        scope.launch {
+            importing = true
+            importError = null
+            val result = withContext(Dispatchers.IO) { runCatching { store.import(uri) } }
+            importing = false
+            result.onSuccess { choice ->
+                onFontAdded(choice)
+                onSelect(choice.id)
+            }.onFailure { e ->
+                importError = tr(
+                    lang,
+                    "Import failed: ${e.message ?: "not a valid TTF/OTF font"}",
+                    "导入失败：${e.message ?: "不是有效的 TTF/OTF 字体文件"}",
+                )
+            }
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importFont(uri)
+    }
+
+    LaunchedEffect(undoMsg, undoTrash) {
+        if (undoMsg != null) {
+            delay(10_000)
+            store.discard(undoTrash)
+            undoMsg = null
+            undoTrash = null
+            undoChoice = null
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -3328,13 +3416,64 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSele
         dragHandle = { BottomSheetDefaults.DragHandle() },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text(tr(lang, "Typeface", "字体"), style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tr(lang, "Typeface", "字体"), style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        tr(lang, "Every font is here. Fonts with weights get a weight slider in Settings.", "这里有你下载的全部字体；带粗细的字体可在设置里拖动滑条。"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                SmallChip(
+                    if (importing) tr(lang, "Importing…", "导入中…") else tr(lang, "Import font", "导入字体"),
+                    active = false,
+                ) {
+                    if (!importing) {
+                        importError = null
+                        runCatching { picker.launch(arrayOf("*/*")) }
+                            .onFailure { importError = tr(lang, "Cannot open the file picker", "无法打开文件选择器") }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             Text(
-                tr(lang, "Every font is here. Fonts with weights get a weight slider in Settings.", "这里有你下载的全部字体；带粗细的字体可在设置里拖动滑条。"),
-                style = MaterialTheme.typography.bodySmall,
+                tr(lang, "Supports .ttf / .otf files up to 40 MB. Imported fonts are stored inside the app and can be deleted here.", "支持 .ttf / .otf 文件，最大 40 MB；导入的字体保存在应用内部，可在这里删除。"),
+                style = MaterialTheme.typography.labelSmall,
                 color = cs.onSurfaceVariant,
             )
+            if (importError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(importError!!, style = MaterialTheme.typography.bodySmall, color = cs.error)
+            }
+        }
+        if (undoMsg != null && undoChoice != null) {
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                UndoToast(
+                    message = undoMsg!!,
+                    lang = lang,
+                    onUndo = {
+                        val c = undoChoice
+                        val t = undoTrash
+                        if (c != null && t != null) {
+                            store.restore(c, t)
+                            onFontAdded(c)
+                        }
+                        undoMsg = null
+                        undoTrash = null
+                        undoChoice = null
+                    },
+                    onDismiss = {
+                        store.discard(undoTrash)
+                        undoMsg = null
+                        undoTrash = null
+                        undoChoice = null
+                    },
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         LazyColumn(
@@ -3344,9 +3483,10 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSele
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
         ) {
-            items(FONT_CHOICES, key = { it.id }) { choice ->
+            items(fonts, key = { it.id }) { choice ->
                 val fam = fontFamilyOf(choice, choice.effectiveWeight(weight))
                 val active = choice.id == current.id
+                val isUserFont = choice.filePath != null
                 val itemShape = RoundedCornerShape(tokens.card)
                 Row(
                     modifier = Modifier
@@ -3369,6 +3509,7 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSele
                             overflow = TextOverflow.Ellipsis,
                         )
                         val tags = buildList {
+                            if (isUserFont) add(tr(lang, "Imported", "用户导入"))
                             if (choice.hasWeights) add(tr(lang, "Weights ${choice.weightOptions.first()}–${choice.weightOptions.last()}", "粗细 ${choice.weightOptions.first()}–${choice.weightOptions.last()}"))
                             if (choice.pixel) add(tr(lang, "Pixel", "像素"))
                             if (choice.supportsChinese) add(tr(lang, "Chinese", "中文"))
@@ -3378,8 +3519,35 @@ private fun FontPickerSheet(lang: Lang, current: FontChoice, weight: Int, onSele
                         }
                     }
                     if (active) Text("✓", style = MaterialTheme.typography.titleLarge, color = cs.primary)
+                    if (isUserFont) {
+                        TextButton(onClick = { pendingDelete = choice }) {
+                            Text("×", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    pendingDelete?.let { choice ->
+        DeleteConfirmDialog(
+            lang = lang,
+            title = tr(lang, "Delete this font?", "删除这个字体？"),
+            message = tr(lang, "“${choice.name}” will be removed from imported fonts. You can undo within 10 seconds.", "“${choice.name}” 将从导入字体中删除，10 秒内可撤回。"),
+            onConfirm = {
+                store.discard(undoTrash)
+                val trash = store.remove(choice)
+                onFontRemoved(choice)
+                pendingDelete = null
+                if (trash != null) {
+                    undoChoice = choice
+                    undoTrash = trash
+                    undoMsg = tr(lang, "Font deleted", "已删除字体")
+                } else {
+                    importError = tr(lang, "Font file could not be removed", "字体文件删除失败")
+                }
+            },
+            onDismiss = { pendingDelete = null },
+        )
     }
 }

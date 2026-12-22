@@ -8,6 +8,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import android.graphics.Typeface
 
 data class FontChoice(
     val id: String,
@@ -21,6 +22,8 @@ data class FontChoice(
     val weightMax: Int = 400,
     /** Static multi-weight fonts: weight -> font resource. */
     val staticWeights: Map<Int, Int> = emptyMap(),
+    /** Absolute path of a user-imported font file. Non-null means "user font". */
+    val filePath: String? = null,
 ) {
     /** Every weight the font can actually show, ascending. */
     val weightOptions: List<Int>
@@ -107,6 +110,10 @@ fun fontFamilyOf(choice: FontChoice, weight: Int = 400): FontFamily =
     remember(choice.id, weight) { buildFontFamily(choice, weight) }
 
 private fun buildFontFamily(choice: FontChoice, weight: Int): FontFamily {
+    choice.filePath?.let { path ->
+        val typeface = runCatching { Typeface.createFromFile(path) }.getOrNull()
+        if (typeface != null) return FontFamily(typeface)
+    }
     if (choice.res == -1) return FontFamily.SansSerif
 
     if (choice.staticWeights.isNotEmpty()) {
